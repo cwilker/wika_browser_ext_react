@@ -72,6 +72,7 @@ tests/
 - The vault is AES-256-GCM (WebCrypto) under a scrypt key (N=32768, r=8, p=1). The derived key sits in `storage.session` so a worker restart does not force a re-unlock; it is cleared on lock, on the auto-lock alarm, and on browser exit. Wrong passwords back off 1 s, 2 s, 4 s … up to 60 s.
 - Every transaction is written to the activity log before it is submitted and reconciled from its block's events if the worker restarts mid-flight. Finalized and failed transactions raise a system notification.
 - One chain connection per worker, reconnecting with exponential backoff (1 s → 30 s). Subscriptions are reference-counted across ports. The popup never waits on the network to paint; the last known balance is cached.
+- The node never sees which page the user is on. URL-keyed storage (`likes.urls`, `likes.likes`, `owners.*`) is read by hash bucket (`src/background/bucket.ts`). The wallet sends the map prefix plus the first 2 bytes of the URL's Blake2 hash, reads every entry in that bucket at one block, and keeps its own. These reads repeat on each new block rather than using a storage subscription, because a subscription would name the key.
 - Users of the pre-2.0 extension get a one-time Upgrade screen: phrases are decrypted with crypto-js (bundled only in `migration.ts`), checked against the stored address, and moved into the vault. Records that fail (wrong password, or double-encrypted by the old Rename bug) are kept for another attempt or import by phrase.
 
 ## Chain facts (from `randombishop/wika_node`)

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compactAddLength, stringToU8a, u8aToHex } from '@polkadot/util';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -16,9 +17,26 @@ class Emitter {
 const providers: FakeProvider[] = [];
 const apis: FakeApi[] = [];
 
+// URL-keyed storage for the bucketed lookups: full key -> [raw value, decoded value].
+const store = new Map<string, [string, unknown]>();
+const n = (v: string) => ({ toString: () => v });
+const storageKey = (map: string, ...parts: string[]) => {
+  const url = parts.at(-1)!;
+  const scale = u8aToHex(compactAddLength(stringToU8a(url))).slice(2);
+  return `0x${map.padEnd(64, '0')}${parts.length > 1 ? 'aa'.repeat(48) : ''}${'bb'.repeat(16)}${scale}`;
+};
+
+const entry = (key: (...args: string[]) => string) => Object.assign(vi.fn(), { key, creator: { meta: {} } });
+
 class FakeProvider extends Emitter {
   isConnected = false;
   connect = vi.fn(async () => {});
+  sent: [string, unknown[]][] = [];
+  send = vi.fn(async (method: string, params: unknown[]) => {
+    this.sent.push([method, params]);
+    if (method === 'state_getKeysPaged') return [...store.keys()].filter((k) => k.startsWith(params[0] as string));
+    return [{ changes: (params[0] as string[]).map((k) => [k, store.get(k)![0]]) }];
+  });
   constructor(readonly endpoint: string) {
     super();
     providers.push(this);
@@ -39,7 +57,19 @@ class FakeApi extends Emitter {
     tokenDecimals: { isSome: true, unwrap: () => [10] },
     tokenSymbol: { isSome: true, unwrap: () => ['TWIKA'] },
   };
-  registry = { chainSS58: 42, getChainProperties: () => this.properties };
+  registry = {
+    chainSS58: 42,
+    getChainProperties: () => this.properties,
+    createType: (_type: string, raw: string) => [...store.values()].find(([r]) => r === raw)![1],
+  };
+  rpc = {
+    chain: {
+      subscribeNewHeads: vi.fn(async (cb: (h: unknown) => void) => {
+        cb({ hash: { toHex: () => '0xhead' } });
+        return vi.fn();
+      }),
+    },
+  };
   disconnect = vi.fn(async () => {});
   likePriceSubs = 0;
   likePriceUnsub = vi.fn();
@@ -55,16 +85,16 @@ class FakeApi extends Emitter {
         cb({ toString: () => '10' });
         return this.likePriceUnsub;
       }),
-      urls: vi.fn(),
-      likes: vi.fn(),
+      urls: entry((url: string) => storageKey('01', url)),
+      likes: entry((who: string, url: string) => storageKey('02', who, url)),
     },
-    owners: { requestPrice: vi.fn(async (cb: (v: unknown) => void) => (cb({ toString: () => '100' }), vi.fn())), owners: vi.fn(), requests: vi.fn(), results: vi.fn() },
+    owners: {
+      requestPrice: vi.fn(async (cb: (v: unknown) => void) => (cb({ toString: () => '100' }), vi.fn())),
+      owners: entry((url: string) => storageKey('03', url)),
+      requests: entry((url: string) => storageKey('04', url)),
+      results: entry((url: string) => storageKey('05', url)),
+    },
   };
-  queryMulti = vi.fn(async (_q: unknown[], cb: (v: unknown[]) => void) => {
-    const n = (v: string) => ({ toString: () => v });
-    cb([[n('9')], n('0x00'), [n('0'), n('0x00')], [n('0')], [n('1'), n('2'), n('3'), n('0x00')]]);
-    return vi.fn();
-  });
   constructor(readonly opts: { provider: FakeProvider }) {
     super();
     apis.push(this);
@@ -75,6 +105,7 @@ class FakeApi extends Emitter {
 }
 
 vi.mock('@polkadot/api', () => ({ WsProvider: FakeProvider, ApiPromise: FakeApi }));
+vi.mock('@polkadot/types', () => ({ unwrapStorageType: () => 'Raw' }));
 
 async function freshChain() {
   vi.resetModules();
@@ -217,16 +248,43 @@ describe('chain subscriptions', () => {
     expect(apis[1]!.likePriceSubs).toBe(1);
   });
 
-  it('decodes url info through queryMulti', async () => {
+  it('reads url info through hash buckets without sending the URL', async () => {
+    const url = 'https://a.com/';
+    store.clear();
+    store.set(storageKey('01', url), ['0x01', [n('9'), n('0x00'), n('0x00')]]);
+    store.set(storageKey('02', '5Grw', url), ['0x02', [n('1'), n('2'), n('3'), n('0x00')]]);
+    store.set(storageKey('01', 'https://b.com/'), ['0x03', [n('4'), n('0x00'), n('0x00')]]);
     const chain = await freshChain();
     await chain.use('local');
     bringUp();
     const listener = vi.fn();
-    chain.subscribeUrlInfo('https://a.com/', '5Grw', listener);
+    chain.subscribeUrlInfo(url, '5Grw', listener);
     await flush();
     expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'https://a.com/', likes: '9', owner: null, request: null, mine: { likesBefore: '1', count: '2', rounds: '3' } }),
+      expect.objectContaining({ url, likes: '9', owner: null, request: null, mine: { likesBefore: '1', count: '2', rounds: '3' } }),
     );
+    // The URL goes out only inside keys the node itself just listed for the bucket.
+    const sent = providers[0]!.sent;
+    const listings = sent.filter(([method]) => method === 'state_getKeysPaged');
+    expect(listings).toHaveLength(5);
+    expect(JSON.stringify(listings)).not.toContain(u8aToHex(stringToU8a(url)).slice(2));
+    const reads = sent.filter(([method]) => method === 'state_queryStorageAt').flatMap(([, params]) => params[0] as string[]);
+    expect(reads.every((key) => store.has(key))).toBe(true);
+    // The other page in the bucket is read too, so the node can't tell which one we wanted.
+    expect(reads).toContain(storageKey('01', 'https://b.com/'));
+  });
+
+  it('sends nothing that names a URL nobody has liked', async () => {
+    store.clear();
+    const chain = await freshChain();
+    await chain.use('local');
+    bringUp();
+    const listener = vi.fn();
+    chain.subscribeUrlInfo('https://private.example/', undefined, listener);
+    await flush();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ likes: '0', owner: null, mine: null }));
+    expect(JSON.stringify(providers[0]!.sent)).not.toContain(u8aToHex(stringToU8a('private.example')).slice(2));
+    expect(providers[0]!.sent.every(([method]) => method === 'state_getKeysPaged')).toBe(true);
   });
 
   it('caches balances so the popup can paint before the chain answers', async () => {

@@ -1,5 +1,6 @@
 import type { ApiPromise } from '@polkadot/api';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
+import type { StorageEntry } from '@polkadot/types/primitive/types';
 import type { Codec } from '@polkadot/types/types';
 import { WalletError } from '@/shared/errors';
 
@@ -20,10 +21,14 @@ export interface Query0 {
 export interface Query1 {
   (a: string): Promise<Codec>;
   (a: string, cb: Callback): Promise<Unsub>;
+  key(a: string): string;
+  creator: StorageEntry;
 }
 export interface Query2 {
   (a: string, b: string): Promise<Codec>;
   (a: string, b: string, cb: Callback): Promise<Unsub>;
+  key(a: string, b: string): string;
+  creator: StorageEntry;
 }
 
 type TxFn = (...args: unknown[]) => SubmittableExtrinsic<'promise'>;

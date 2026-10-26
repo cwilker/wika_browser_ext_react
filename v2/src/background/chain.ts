@@ -1,6 +1,9 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
+import { unwrapStorageType } from '@polkadot/types';
+import type { StorageEntry } from '@polkadot/types/primitive/types';
 import { getNetwork } from '@/shared/networks';
 import type { Balance, ConnectionInfo, UrlInfo } from '@/shared/types';
+import { readPrivately, type Rpc } from './bucket';
 import { getLocal, setLocal } from './storage';
 import { wikaQuery } from './wika-api';
 
@@ -372,21 +375,48 @@ class Chain {
     );
   }
 
+  /**
+   * Re-read a URL's likes, owner and claim status at every new block. The URL never goes to the
+   * node: each map is read through its hash bucket (see bucket.ts), which also means no storage
+   * subscription, since subscribing to a key would name it.
+   */
   subscribeUrlInfo(url: string, address: string | undefined, listener: Listener): Unsub {
     return this.subscribe(
       `urlInfo:${url}:${address ?? ''}`,
       async (api, emit) => {
         const q = wikaQuery(api);
-        const queries = [
-          [q.likes.urls, url],
-          [q.owners.owners, url],
-          [q.owners.requests, url],
-          [q.owners.results, url],
-          ...(address ? [[q.likes.likes, [address, url]]] : []),
+        const provider = this.provider;
+        if (!provider) throw new Error('Not connected');
+        const rpc: Rpc = (method, params) => provider.send(method, params);
+        const decode = (entry: StorageEntry, raw: string | null): unknown =>
+          raw == null ? null : api.registry.createType(unwrapStorageType(api.registry, entry.meta.type), raw);
+        const lookups: [StorageEntry, string][] = [
+          [q.likes.urls.creator, q.likes.urls.key(url)],
+          [q.owners.owners.creator, q.owners.owners.key(url)],
+          [q.owners.requests.creator, q.owners.requests.key(url)],
+          [q.owners.results.creator, q.owners.results.key(url)],
+          ...(address ? [[q.likes.likes.creator, q.likes.likes.key(address, url)] as [StorageEntry, string]] : []),
         ];
-        return api.queryMulti(queries as never, (values: unknown[]) =>
-          emit(decodeUrlInfo(url, [values[0], values[1], values[2], values[3], address ? values[4] : undefined])),
-        ) as unknown as Promise<Unsub>;
+
+        let latest = 0;
+        let last = '';
+        return api.rpc.chain.subscribeNewHeads(async (header) => {
+          const run = ++latest;
+          try {
+            const at = header.hash.toHex();
+            const raws = await Promise.all(lookups.map(([, key]) => readPrivately(rpc, key, url, at)));
+            if (run !== latest) return;
+            const values = raws.map((raw, i) => decode(lookups[i]![0], raw));
+            const info = decodeUrlInfo(url, [values[0], values[1], values[2], values[3], address ? values[4] : undefined]);
+            const json = JSON.stringify(info);
+            if (json !== last) {
+              last = json;
+              emit(info);
+            }
+          } catch (err) {
+            console.warn('[chain] url lookup failed', err);
+          }
+        }) as unknown as Promise<Unsub>;
       },
       listener,
     );
