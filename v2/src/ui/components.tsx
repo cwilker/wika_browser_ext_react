@@ -1,0 +1,178 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { polkadotIcon } from '@polkadot/ui-shared';
+import { forwardRef, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import { cn } from './cn';
+
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
+
+export const Button = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; busy?: boolean; block?: boolean }
+>(function Button({ variant = 'primary', busy, block, className, children, disabled, ...rest }, ref) {
+  return (
+    <button
+      ref={ref}
+      disabled={disabled || busy}
+      className={cn(
+        'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition',
+        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50',
+        variant === 'primary' && 'brand-gradient text-white shadow-sm hover:brightness-105',
+        variant === 'secondary' && 'border border-line bg-surface text-fg hover:bg-bg',
+        variant === 'ghost' && 'text-brand-deep hover:bg-brand/10',
+        variant === 'danger' && 'bg-danger text-white hover:brightness-105',
+        block && 'w-full',
+        className,
+      )}
+      {...rest}
+    >
+      {busy && <Spinner className="h-4 w-4" />}
+      {children}
+    </button>
+  );
+});
+
+export function Spinner({ className }: { className?: string }) {
+  return (
+    <span
+      role="status"
+      aria-label="Loading"
+      className={cn('inline-block animate-spin rounded-full border-2 border-current border-t-transparent', className ?? 'h-5 w-5')}
+    />
+  );
+}
+
+export function Field({ label, error, hint, children, htmlFor }: { label: string; error?: string; hint?: ReactNode; children: ReactNode; htmlFor?: string }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={htmlFor} className="text-xs font-semibold text-muted">
+        {label}
+      </label>
+      {children}
+      {error ? (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="text-xs text-muted">{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+const inputClass =
+  'w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-sm text-fg placeholder:text-muted/70 focus:border-brand focus:outline-none aria-[invalid=true]:border-danger';
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
+  return <input ref={ref} className={cn(inputClass, className)} {...rest} />;
+});
+
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea(
+  { className, ...rest },
+  ref,
+) {
+  return <textarea ref={ref} className={cn(inputClass, 'resize-none font-mono', className)} {...rest} />;
+});
+
+export function Card({ children, className }: { children: ReactNode; className?: string }) {
+  return <section className={cn('rounded-2xl border border-line bg-surface p-4', className)}>{children}</section>;
+}
+
+export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'danger' | 'ok'; children: ReactNode }) {
+  return (
+    <div
+      role={tone === 'danger' ? 'alert' : 'note'}
+      className={cn(
+        'rounded-xl border px-3 py-2 text-xs leading-relaxed',
+        tone === 'info' && 'border-brand/30 bg-brand/10 text-fg',
+        tone === 'warn' && 'border-warn/40 bg-warn/10 text-fg',
+        tone === 'danger' && 'border-danger/40 bg-danger/10 text-fg',
+        tone === 'ok' && 'border-ok/40 bg-ok/10 text-fg',
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Polkadot-style identicon, so users see the same icon as in other Polkadot wallets. */
+export function Identicon({ address, size = 32 }: { address: string; size?: number }) {
+  const circles = useMemo(() => {
+    try {
+      return polkadotIcon(address, { isAlternative: false });
+    } catch {
+      return [];
+    }
+  }, [address]);
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" className="shrink-0">
+      {circles.map(({ cx, cy, fill, r }, i) => (
+        <circle key={i} cx={cx} cy={cy} r={r} fill={fill} />
+      ))}
+    </svg>
+  );
+}
+
+const CLIPBOARD_CLEAR_MS = 60_000;
+
+/** Copy text; with `sensitive`, clear the clipboard after 60 s if the popup is still open. */
+export function CopyButton({ text, label = 'Copy', sensitive, className }: { text: string; label?: string; sensitive?: boolean; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className={cn('px-2 py-1 text-xs', className)}
+      onClick={async () => {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(
+          () => {
+            setCopied(false);
+            if (sensitive) void navigator.clipboard.writeText('').catch(() => {});
+          },
+          sensitive ? CLIPBOARD_CLEAR_MS : 1500,
+        );
+      }}
+    >
+      {copied ? (sensitive ? 'Copied · clears in 60 s' : 'Copied') : label}
+    </Button>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 bg-black/40" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface p-5 text-fg shadow-xl">
+          <Dialog.Title className="mb-3 text-base font-semibold">{title}</Dialog.Title>
+          <Dialog.Description asChild>
+            <div className="flex flex-col gap-3 text-sm">{children}</div>
+          </Dialog.Description>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export function StatRow({ label, value, strong }: { label: string; value: ReactNode; strong?: boolean }) {
+  return (
+    <div className={cn('flex items-baseline justify-between gap-4 py-1 text-sm', strong && 'font-semibold')}>
+      <span className="text-muted">{label}</span>
+      <span className="text-right tabular-nums">{value}</span>
+    </div>
+  );
+}

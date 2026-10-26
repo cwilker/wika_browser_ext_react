@@ -1,3 +1,5 @@
+> **The rebuilt extension lives in [`v2/`](v2/README.md).** Everything below describes the original 2022 Snowpack prototype, kept until v2 ships and migrates its users.
+
 # New Project
 
 > ✨ Bootstrapped with Create Snowpack App (CSA).

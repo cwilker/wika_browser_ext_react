@@ -1,0 +1,145 @@
+export type AccountId = string;
+export type Hex = `0x${string}`;
+
+/** Storage key "accounts": public metadata, readable while locked. */
+export type AccountMeta = {
+  id: AccountId;
+  name: string;
+  /** SS58 with the Wika prefix. */
+  address: string;
+  publicKey: Hex;
+  type: 'sr25519';
+  source: 'generated' | 'mnemonic' | 'json';
+  createdAt: number;
+};
+
+export type Theme = 'light' | 'dark' | 'system';
+
+/** Storage key "prefs". */
+export type Prefs = {
+  selectedAccount?: AccountId;
+  theme: Theme;
+  autoLockMinutes: number;
+  networkId: string;
+  customEndpoints: string[];
+};
+
+/** Storage key "sites": Record<origin, SiteGrant>. */
+export type SiteGrant = { accounts: AccountId[]; grantedAt: number };
+
+export type VaultState = 'none' | 'locked' | 'unlocked';
+
+export type WalletStatus = {
+  state: VaultState;
+  accounts: AccountMeta[];
+  prefs: Prefs;
+  /** Accounts from the pre-2.0 extension still waiting to be upgraded. */
+  legacyCount: number;
+};
+
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export type ConnectionInfo = {
+  state: ConnectionState;
+  networkId: string;
+  networkName: string;
+  endpoint: string;
+  decimals: number;
+  symbol: string;
+  ss58Prefix: number;
+  error?: string;
+  /** Milliseconds until the next reconnect attempt. */
+  retryInMs?: number;
+};
+
+/** Balances as decimal planck strings (JSON has no bigint). */
+export type Balance = { free: string; reserved: string; frozen: string };
+
+/** Pallet limits from wika_node (pallets/likes, runtime MaxLengthURL). */
+export const MAX_LIKES_PER_TX = 100;
+export const MAX_URL_BYTES = 254;
+
+/** owners pallet: the page must contain this prefix followed by the hex public key. */
+export const OWNERSHIP_MARK_PREFIX = 'wika.network/author/';
+
+export type UrlInfo = {
+  url: string;
+  likes: string;
+  owner: string | null;
+  /** Pending ownership check request (owners.requests: block, account). */
+  request: { block: string; requester: string } | null;
+  /** Last ownership check result (owners.results). */
+  result: { block: string; votes: number; votesYes: number; approved: boolean; mark: string } | null;
+  /** The given account's like on this URL (likes.likes); one per account per URL. */
+  mine: { likesBefore: string; count: string; rounds: string } | null;
+};
+
+export type TxParams =
+  /** referrerUrl: the page that sent the user here; its owner earns a share. */
+  | { kind: 'like'; url: string; referrerUrl?: string; count: number }
+  | { kind: 'send'; to: string; amount: string }
+  | { kind: 'claim'; url: string };
+
+export type TxKind = TxParams['kind'];
+
+export type TxStatus = 'pending' | 'sending' | 'inBlock' | 'finalized' | 'failed' | 'unknown';
+
+/** Storage key "activity": newest first, capped at 200. */
+export type ActivityEntry = {
+  id: string;
+  accountId: AccountId;
+  address: string;
+  networkId: string;
+  endpoint: string;
+  params: TxParams;
+  status: TxStatus;
+  fee?: string;
+  txHash?: Hex;
+  blockHash?: Hex;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type TxEstimate = {
+  fee: string;
+  /** Tokens the action itself costs on top of the fee (likes or claim price, or amount sent). */
+  cost: string;
+  total: string;
+  freeBalance: string;
+};
+
+export type LegacyAccount = { key: string; name: string; address: string };
+
+export type DecodedCall = {
+  section: string;
+  method: string;
+  args: Record<string, string>;
+};
+
+export type PendingApproval =
+  | { id: string; kind: 'enable'; origin: string; appName: string; createdAt: number }
+  | {
+      id: string;
+      kind: 'signPayload';
+      origin: string;
+      address: string;
+      accountName: string;
+      call: DecodedCall | null;
+      raw: { method: string; genesisHash: string; specVersion: string; nonce: string; tip: string };
+      genesisMatches: boolean;
+      createdAt: number;
+    }
+  | {
+      id: string;
+      kind: 'signRaw';
+      origin: string;
+      address: string;
+      accountName: string;
+      data: string;
+      /** UTF-8 rendering of data when it decodes cleanly. */
+      text: string | null;
+      createdAt: number;
+    };
+
+export type InjectedAccountJson = { address: string; name: string; type: 'sr25519'; genesisHash?: string | null };

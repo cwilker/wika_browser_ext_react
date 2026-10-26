@@ -1,0 +1,53 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Brand tokens carried over from the original design. */
+@theme {
+  --color-brand: #2eabe1;
+  --color-brand-deep: #4493bd;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+:root {
+  --bg: #f6f8fb;
+  --surface: #ffffff;
+  --fg: #0f1b2d;
+  --muted: #5b6b80;
+  --line: #e1e7ef;
+  --danger: #d14343;
+  --warn: #c98a12;
+  --ok: #1f9d55;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #0d1520;
+  --surface: #16212f;
+  --fg: #e8eef6;
+  --muted: #93a3b8;
+  --line: #263446;
+  --danger: #f07171;
+  --warn: #f0b84a;
+  --ok: #4cc488;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--fg);
+  margin: 0;
+}
+
+.brand-gradient {
+  background-image: linear-gradient(135deg, #2eabe1 0%, #4493bd 100%);
+}

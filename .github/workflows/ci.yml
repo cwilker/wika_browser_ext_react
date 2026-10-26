@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+defaults:
+  run:
+    working-directory: v2
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      # Fails below 90% line coverage on src/background and src/shared.
+      - run: npm run test:coverage
+      - run: npm run build
+      - run: npm run size
+      - run: npm run build:firefox
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      # Live-chain specs run when a Wika dev node image is configured (repository variable
+      # WIKA_NODE_IMAGE, built from wika_node 4.x with its Dockerfile). Host networking lets the
+      # node's verifier fetch the page the claim test serves on 127.0.0.1.
+      - name: Start Wika dev node
+        if: ${{ vars.WIKA_NODE_IMAGE != '' }}
+        run: |
+          docker run -d --name wika --network host "${{ vars.WIKA_NODE_IMAGE }}" --dev --rpc-cors=all
+          for i in $(seq 1 60); do
+            curl -sf -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"system_health"}' http://127.0.0.1:9944 && break
+            sleep 2
+          done
+          echo "WIKA_NODE_URL=ws://127.0.0.1:9944" >> "$GITHUB_ENV"
+      - run: xvfb-run --auto-servernum npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: v2/playwright-report
+      - name: Wika node logs
+        if: failure() && vars.WIKA_NODE_IMAGE != ''
+        run: docker logs wika 2>&1 | tail -200
