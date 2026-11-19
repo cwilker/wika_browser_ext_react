@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "consumer": "browser",
+  "packageDirectory": "v2",
+  "requiredEnv": [],
+  "steps": [
+    {
+      "name": "Typecheck",
+      "command": [
+        "npm",
+        "run",
+        "typecheck"
+      ]
+    },
+    {
+      "name": "Lint",
+      "command": [
+        "npm",
+        "run",
+        "lint"
+      ]
+    },
+    {
+      "name": "Wallet regression tests",
+      "command": [
+        "npm",
+        "test"
+      ]
+    },
+    {
+      "name": "Chrome build",
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ]
+    },
+    {
+      "name": "Firefox build",
+      "command": [
+        "npm",
+        "run",
+        "build:firefox"
+      ]
+    },
+    {
+      "name": "Popup size budget",
+      "command": [
+        "npm",
+        "run",
+        "size"
+      ]
+    },
+    {
+      "name": "Live wallet background transactions",
+      "command": [
+        "npm",
+        "run",
+        "test:node-live"
+      ]
+    },
+    {
+      "name": "Chromium popup, injected wallet and native signed claims",
+      "command": [
+        "npm",
+        "run",
+        "test:e2e"
+      ],
+      "timeoutMs": 420000
+    }
+  ]
+}

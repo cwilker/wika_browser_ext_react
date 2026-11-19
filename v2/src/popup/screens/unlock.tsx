@@ -5,6 +5,7 @@ import { shortAddress } from '@/shared/units';
 import type { LegacyAccount } from '@/shared/types';
 import { client } from '@/ui/client';
 import { Button, Card, ConfirmDialog, Field, Identicon, Input, Notice } from '@/ui/components';
+import { Logo } from '@/ui/icons';
 import { useRequest, useStatus } from '@/ui/hooks';
 import { PasswordStrength } from '@/ui/PasswordStrength';
 import { Screen } from '../layout';
@@ -75,7 +76,7 @@ export function Unlock() {
     <Screen>
       <div className="flex flex-1 flex-col justify-center gap-6">
         <div className="text-center">
-          <div className="brand-gradient mx-auto mb-3 h-14 w-14 rounded-2xl" aria-hidden />
+          <div className="mb-3 flex justify-center"><Logo size={52} /></div>
           <h1 className="text-xl font-bold">Welcome back</h1>
           <p className="text-sm text-muted">Enter your password to unlock Wika Wallet.</p>
         </div>

@@ -11,7 +11,7 @@ export default defineConfig({
     name: 'Wika Wallet',
     description:
       'Self-custodial wallet for the Wika Network: like the page you are on, send WIKA, and claim your URLs.',
-    permissions: ['storage', 'activeTab', 'notifications', 'alarms'],
+    permissions: ['storage', 'activeTab', 'tabs', 'notifications', 'alarms'],
     action: { default_title: 'Wika Wallet' },
     // MV3 default plus wasm-unsafe-eval for the sr25519 WASM. No unsafe-eval.
     content_security_policy: {

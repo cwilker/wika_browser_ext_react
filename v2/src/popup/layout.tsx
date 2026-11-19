@@ -1,5 +1,6 @@
 import { useRouter } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+import { Icon } from '@/ui/icons';
 
 export function Screen({
   title,
@@ -25,9 +26,9 @@ export function Screen({
                 type="button"
                 aria-label="Back"
                 onClick={() => router.history.back()}
-                className="rounded-lg px-2 py-1 text-lg leading-none text-muted hover:bg-bg"
+                className="rounded-lg p-1.5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-brand-text"
               >
-                ←
+                <Icon name="back" className="h-5 w-5" />
               </button>
             )}
             <h1 className="text-base font-semibold">{title}</h1>

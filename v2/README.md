@@ -31,8 +31,8 @@ CHROME_PATH=".../Google Chrome for Testing" npm run test:e2e
 Live-chain specs run only when `WIKA_NODE_URL` points at a `wika-node --dev` instance (wika_node 4.x, on the Polkadot SDK). They cover:
 
 - a like;
-- a duplicate like, decoded as `likes.AlreadyInQueue`;
-- a claim that the node's own verifier approves, against a page the test serves on 127.0.0.1;
+- a duplicate like, stopped by the form before signing (the chain would reject it with `likes.AlreadyInQueue`);
+- a signed page claim approved by the external development verifier, using a local signed-head fixture;
 - a send.
 
 CI starts a node when the `WIKA_NODE_IMAGE` repository variable names an image built with wika_node's Dockerfile.
@@ -72,7 +72,9 @@ tests/
 - The vault is AES-256-GCM (WebCrypto) under a scrypt key (N=32768, r=8, p=1). The derived key sits in `storage.session` so a worker restart does not force a re-unlock; it is cleared on lock, on the auto-lock alarm, and on browser exit. Wrong passwords back off 1 s, 2 s, 4 s … up to 60 s.
 - Every transaction is written to the activity log before it is submitted and reconciled from its block's events if the worker restarts mid-flight. Finalized and failed transactions raise a system notification.
 - One chain connection per worker, reconnecting with exponential backoff (1 s → 30 s). Subscriptions are reference-counted across ports. The popup never waits on the network to paint; the last known balance is cached.
-- The node never sees which page the user is on. URL-keyed storage (`likes.urls`, `likes.likes`, `owners.*`) is read by hash bucket (`src/background/bucket.ts`). The wallet sends the map prefix plus the first 2 bytes of the URL's Blake2 hash, reads every entry in that bucket at one block, and keeps its own. These reads repeat on each new block rather than using a storage subscription, because a subscription would name the key.
+- A like's review shows where every share goes before signing: owner, referrer, earlier likers and the pot, with the percentages read from the chain (`likeTerms`). Earnings come from the same storage. For each page liked from this wallet, `likes.likes` gives how many likes' worth of repayment are still owed.
+- The referrer is the active tab's `document.referrer`, read by the content script when the popup asks. It stays on the device until the user signs the like, where it becomes the `url_ref` argument.
+- Legacy like/URL-summary reads use hash buckets to avoid directly naming the page key. URL-keyed storage (`likes.urls`, `likes.likes`, `owners.*`) is read by hash bucket (`src/background/bucket.ts`). The wallet sends the map prefix plus the first 2 bytes of the URL's Blake2 hash, reads every entry in that bucket at one block, and keeps its own. These reads repeat on each new block rather than using a storage subscription, because a subscription would name the key. Native safe-claim controls use direct, coherent node reads for the explicitly entered page; that RPC server can see its URL. Proof signing and claim transactions necessarily name the page.
 - Users of the pre-2.0 extension get a one-time Upgrade screen: phrases are decrypted with crypto-js (bundled only in `migration.ts`), checked against the stored address, and moved into the vault. Records that fail (wrong password, or double-encrypted by the old Rename bug) are kept for another attempt or import by phrase.
 
 ## Chain facts (from `randombishop/wika_node`)
@@ -88,7 +90,7 @@ tests/
 | `likes.likes(account, url)` | `(u64 likesBefore, u32 numLikes, u32 rounds, AccountId)` |
 | `owners.requests(url)` | `(BlockNumber, AccountId)` |
 | `owners.results(url)` | `(BlockNumber, votes, yes, majority, intro, mark, approved)` |
-| Ownership proof | the page must contain `wika.network/author/` followed by the account's 64-hex public key within 128 characters |
+| Ownership proof (runtime 402) | A signed `wika-claim-v1` envelope in exactly one `wika-claim` meta tag in the server-delivered HTML head. Public HTTPS port 443, no redirects. |
 | URL length | under 255 bytes |
 
 ## Where this differs from the spec
@@ -105,7 +107,45 @@ tests/
 ## Still open
 
 - Default RPC endpoints: `wss://testnode3.wika.network:443` is a placeholder until confirmed. There is no mainnet entry.
-- The canonical URL normalization rule must be agreed with other Wika clients, because it decides which page gets credit. The current rule is in `shared/url.ts` with a table-driven test.
+- URL identity v1 is shared with node/core fixtures; query strings and trailing slashes stay significant.
 - WIKA/USD price source: fiat stays hidden until there is one.
 - The floating on-page widget.
 - The external audit of `vault.ts` and the signer.
+
+## Node compatibility checks
+
+This repository declares its node requirements in `compatibility/node-contract.json` (at the repository root). The accompanying `suite.json` defines its build, regression, and live behavior checks. Node changes are tested against these requirements in the node CI consumer matrix; this repository's `Node compatibility` workflow also tests consumer changes against its configured node revision.
+
+From the package directory, with an isolated development node running:
+
+```sh
+WIKA_NODE_URL=ws://127.0.0.1:9944 npm run test:compatibility
+```
+
+Install dependencies in the sibling `wika_node/compatibility` directory first. Set `WIKA_NODE_CHECKOUT` if the node checkout is elsewhere. This command fails when required configuration is missing; live checks cannot silently skip. Reports go to `compatibility/reports` at the repository root. The node's [compatibility guide](https://github.com/randombishop/wika_node/blob/polkadot-sdk-upgrade/compatibility/README.md) documents the full local runner, supported contracts, and the initial cross-repository CI rollout. The workflow files must be committed and pushed to the configured refs before remote checks become active.
+
+
+## Native page claims and author rewards
+
+The Claim screen now uses shared `@wika/core`/`@wika/react` controls inside the popup: signed proof generation, publishing instructions, paid claim reviews, verification freshness, current earnings withdrawals, pending replacement alerts/deadlines, approval/objection/cancel/final-check/expiry and eligible no-quorum retries. Earlier ownership earnings are read in batches of five periods and can only be withdrawn by the original wallet. Critical state comes from the node, independently of any ETL.
+
+Every financial action gets an explicit fee/bond review; the background re-quotes before signing and rejects a greater total, wrong genesis or changed network. Keys remain in the background vault. `claims.*` requests are unavailable to websites. Native operations persist up to 200 local intent/result records, visible under Earnings with links back to the page. A restart without a saved receipt marks the operation unknown; no automatic retry occurs. This local list is not a full owner portfolio or a background website-monitoring service. Challenge notices require opening the page controls; website-verification completion notifications are not promised.
+
+Shared packages ship as checked-in tarballs under `vendor/`, with lockfile integrity, so building this repository does not need a sibling checkout or unpublished npm packages. Refresh them from reviewed core/React source with `node scripts/refresh-wika-packages.mjs` (optional `WIKA_PLUGIN_CHECKOUT`), then run typecheck, tests and compatibility. Node fixtures check the shipped proof encoding and page identity.
+
+The compatibility suite includes lint, Chrome/Firefox builds, the 400 KB initial-popup gzip budget, live background safe claims/withdrawals, and Chromium UI flows. Install `wika_node/verifier` dependencies and Playwright Chromium (`npx playwright install chromium`) first. On older macOS, set `CHROME_PATH` to a compatible Chromium or Chrome for Testing executable. Live scenarios require isolated development chains, never public endpoints.
+
+
+### Signed host payments (runtime 403)
+
+The official wallet independently verifies `likes.likeWithReferral` signatures, authorized key generation, ownership period, payer, chain, expiry, replay state and quoted runtime terms. Approval displays target, source, verified owner, actual recipient, allocation, cost and estimated fee. The browser's current top-level tab URL must match the exact source page. Cross-origin frames and other paths are rejected. Page context and current terms are checked again before signing. The `tabs` permission supports this browser-owned page check, including SPA navigation.
+
+Transaction signing now requires the configured chain to be connected and decodable. Unsupported or stale runtime versions require refreshing. Normal popup likes send no unsigned referral; use registered host controls to request referral credit. Reload the unpacked extension after building.
+
+Shared protocol fixtures are in `tests/fixtures/host-referral-v1.json`. Linux/browser release validation and calibrated runtime weights remain separate production gates. No new percentage split is selected by this feature.
+
+## Page payout policies
+
+The native claim form uses the shared owner payout editor. Website requests for custom registration, policy configuration and terms-bound direct payments receive independently decoded economic approvals. Gross payment, retained allocation, debit, split and protocol destination are shown; stale terms fail before signing. Unknown native claim/configuration results remain guarded and can be reconciled from saved signing method/nonce/hash. Reload the unpacked `.output/chrome-mv3` build after updating.
+
+Custom settings require explicit network activation; development example percentages are not production defaults. See the [release guide](../../docs/page-economics-implementation.html).

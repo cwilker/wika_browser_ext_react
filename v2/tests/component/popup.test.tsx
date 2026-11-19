@@ -111,3 +111,53 @@ describe('send form', () => {
     expect(await screen.findByText('This is your own address.')).toBeInTheDocument();
   });
 });
+
+describe('like review', () => {
+  it('shows where every share of the like goes, and what can come back', async () => {
+    const UNIT = '1000000000000';
+    fake.push('status', baseStatus());
+    fake.push('connection', { state: 'connected', networkId: 'wika-testnet', networkName: 'Wika Testnet', decimals: 12, symbol: 'WIKA', ss58Prefix: 42 });
+    fake.push('likeTerms', { price: UNIT, shareAuthor: 33, shareReferrer: 33, sharePreviousLikers: 33, rounds: 4 });
+    fake.push('balance', { free: `${100n * 10n ** 12n}`, reserved: '0', frozen: '0' });
+    fake.push('urlInfo', { url: 'https://example.com/', likes: '5', owner: null, request: null, result: null, mine: null });
+    fake.on('tx.estimate', () => ({ fee: '1000000000', cost: UNIT, total: '1001000000000', freeBalance: `${100n * 10n ** 12n}` }));
+    renderPopup('/like?url=https%3A%2F%2Fexample.com%2F&count=1&review=true');
+
+    expect(await screen.findByText('Where it goes')).toBeInTheDocument();
+    expect(screen.getByText('Testnet')).toBeInTheDocument();
+    expect(screen.getByText('Unclaimed')).toBeInTheDocument();
+    expect(screen.getByText('No referring page')).toBeInTheDocument();
+    expect(screen.getByText('5 likes ahead of you')).toBeInTheDocument();
+    expect(screen.getByText('Up to 1.32 WIKA back')).toBeInTheDocument();
+  });
+});
+
+describe('native safe page claims', () => {
+  it('signs a publishing tag and requires an explicit financial review before submitting', async () => {
+    const { encodeClaims } = await import('@/shared/claims');
+    const user = userEvent.setup();
+    const url = 'https://example.com/author';
+    const genesisHash = '0x' + 'ab'.repeat(32);
+    fake.push('status', baseStatus());
+    fake.push('connection', { state: 'connected', networkId: 'dev', networkName: 'Wika Dev', decimals: 12, symbol: 'WIKA', ss58Prefix: 42 });
+    fake.on('claims.network', () => encodeClaims({ genesisHash, name: 'Wika Dev', decimals: 12, symbol: 'WIKA' }));
+    fake.on('claims.page', () => encodeClaims({ url, atBlock: '0xblock', chainTime: 1000n, unclaimed: 123n, current: null, pending: null, verificationPending: false, lastVerification: null, retry: null }));
+    const proof = { page: url, content: 'wika-claim-v1:signed-test-proof', proofDigest: '0x' + 'cd'.repeat(32) };
+    fake.on('claims.proof', () => encodeClaims(proof));
+    fake.on('claims.quote', (payload) => encodeClaims({ account: baseStatus().accounts[0]!.address, action: JSON.parse((payload as { action: string }).action), networkFee: 1n, verificationFee: 5n, refundableBond: 0n, totalRequired: 6n, affordable: true, atBlock: '0xblock' }));
+    let submissions = 0;
+    fake.on('claims.submit', () => { submissions++; return encodeClaims({ txHash: '0xreceipt', blockHash: '0xfinal' }); });
+    renderPopup(`/claim?url=${encodeURIComponent(url)}`);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await user.click(await screen.findByRole('button', { name: 'Connect wallet' }, { timeout: 10000 }));
+    await user.click(await screen.findByRole('button', { name: 'Sign publishing proof' }));
+    expect(await screen.findByDisplayValue(`<meta name="wika-claim" content="${proof.content}">`)).toBeInTheDocument();
+    expect(submissions).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Published the tag — review claim' }));
+    expect(await screen.findByRole('heading', { name: 'Review before signing' })).toBeInTheDocument();
+    expect(submissions).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Submit for wallet approval' }));
+    expect(await screen.findByText(/Transaction finalized: 0xreceipt/)).toBeInTheDocument();
+    expect(submissions).toBe(1);
+  });
+});

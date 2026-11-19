@@ -8,6 +8,7 @@ import type {
   ConnectionInfo,
   InjectedAccountJson,
   LegacyAccount,
+  LikeTerms,
   PendingApproval,
   Prefs,
   SiteGrant,
@@ -30,6 +31,7 @@ export const txParamsSchema = z.discriminatedUnion('kind', [
     kind: z.literal('like'),
     url: z.string().min(1),
     referrerUrl: z.string().optional(),
+    economicTerms:z.object({version:z.literal(2),hash:z.string().regex(/^0x[0-9a-f]{64}$/)}).optional(),
     count: z.number().int().min(1).max(MAX_LIKES_PER_TX),
   }),
   z.object({ kind: z.literal('send'), to: z.string().min(1), amount: planck }),
@@ -102,6 +104,14 @@ export const requestSchemas = {
   'tx.estimate': z.object({ accountId, params: txParamsSchema }),
   'tx.submit': z.object({ accountId, params: txParamsSchema }),
   'tx.status': z.object({ id: z.string() }),
+  'claims.activity': z.object({}),
+  'claims.network': z.object({}),
+  'claims.recover':z.object({accountId,genesisHash:hex(66),url:z.string().min(1).max(254)}),
+  'claims.page': z.object({ url: z.string().min(1).max(254) }),
+  'claims.period': z.object({ url: z.string().min(1).max(254), period: planck }),
+  'claims.proof': z.object({ accountId, url: z.string().min(1).max(254), genesisHash: hex(66) }),
+  'claims.quote': z.object({ accountId, action: z.string().max(16000), genesisHash: hex(66) }),
+  'claims.submit': z.object({ accountId, action: z.string().max(16000), maxTotal: planck, genesisHash: hex(66) }),
 
   'site.list': z.object({}),
   'site.revoke': z.object({ origin }),
@@ -154,6 +164,14 @@ export interface ResponseMap {
   'tx.estimate': TxEstimate;
   'tx.submit': ActivityEntry;
   'tx.status': ActivityEntry;
+  'claims.activity': import('./claims').NativeClaimOperation[];
+  'claims.network': string;
+  'claims.recover':string;
+  'claims.page': string;
+  'claims.period': string;
+  'claims.proof': string;
+  'claims.quote': string;
+  'claims.submit': string;
   'site.list': Record<string, SiteGrant>;
   'site.revoke': null;
   'legacy.list': LegacyAccount[];
@@ -189,6 +207,7 @@ export const subscriptionSchemas = {
   connection: z.object({}),
   balance: z.object({ address: z.string().min(1) }),
   likePrice: z.object({}),
+  likeTerms: z.object({}),
   requestPrice: z.object({}),
   urlInfo: z.object({ url: z.string().min(1), address: z.string().optional() }),
   activity: z.object({}),
@@ -203,6 +222,7 @@ export interface TopicDataMap {
   connection: ConnectionInfo;
   balance: Balance;
   likePrice: string;
+  likeTerms: LikeTerms;
   requestPrice: string;
   urlInfo: UrlInfo;
   activity: ActivityEntry[];

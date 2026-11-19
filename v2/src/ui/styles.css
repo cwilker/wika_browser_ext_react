@@ -5,7 +5,8 @@
 /* Brand tokens carried over from the original design. */
 @theme {
   --color-brand: #2eabe1;
-  --color-brand-deep: #4493bd;
+  --color-brand-deep: var(--brand-text);
+  --color-brand-text: var(--brand-text);
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-fg: var(--fg);
@@ -14,6 +15,7 @@
   --color-danger: var(--danger);
   --color-warn: var(--warn);
   --color-ok: var(--ok);
+  --color-danger-fill: var(--danger-fill);
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -23,9 +25,11 @@
   --fg: #0f1b2d;
   --muted: #5b6b80;
   --line: #e1e7ef;
-  --danger: #d14343;
-  --warn: #c98a12;
-  --ok: #1f9d55;
+  --brand-text: #1a72a0;
+  --danger: #c23b3b;
+  --danger-fill: #c23b3b;
+  --warn: #855800;
+  --ok: #136c34;
   color-scheme: light;
 }
 
@@ -35,7 +39,9 @@
   --fg: #e8eef6;
   --muted: #93a3b8;
   --line: #263446;
+  --brand-text: #6cc4ee;
   --danger: #f07171;
+  --danger-fill: #c23b3b;
   --warn: #f0b84a;
   --ok: #4cc488;
   color-scheme: dark;
@@ -46,8 +52,32 @@ body {
   background: var(--bg);
   color: var(--fg);
   margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.brand-gradient {
-  background-image: linear-gradient(135deg, #2eabe1 0%, #4493bd 100%);
+::selection {
+  background: color-mix(in srgb, #2eabe1 30%, transparent);
 }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* Deep enough that white labels clear 4.5:1 across the whole gradient. */
+.brand-gradient {
+  background-image: linear-gradient(135deg, #1878a8 0%, #2b6d96 100%);
+}
+
+/* Shared ownership flow sized for the native wallet popup. */
+.native-claims .wika-claim { padding: 0; border: 0; background: transparent; color: inherit; min-width: 0; }
+.native-claims code, .native-claims p { overflow-wrap: anywhere; }
+.native-claims textarea { width: 100%; min-height: 6rem; font-size: 11px; }
+.native-claims button { white-space: normal; }
+.native-claims .wika-claim p { font-size: 12px; }
+.native-claims .wika-claim h2, .native-claims .wika-claim h3 { font-weight: 700; margin-block: .75rem .35rem; }
+.native-claims .wika-claim button { padding: .5rem .65rem; border: 1px solid var(--brand-text); border-radius: .5rem; color: var(--brand-text); background: var(--surface); font-size: 12px; font-weight: 600; cursor: pointer; }
+.native-claims .wika-claim button:disabled { opacity: .45; cursor: default; }
+.native-claims .wika-claim button:focus-visible { outline: 2px solid var(--brand-text); outline-offset: 2px; }
+.native-claims .wika-claim textarea, .native-claims .wika-claim select { padding: .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--fg); width: 100%; }
+.native-claims .wika-claim aside, .native-claims .wika-claim [aria-label="Transaction quote"] { background: var(--surface); border: 1px solid var(--warn); color: var(--fg); padding: .75rem; }

@@ -1,4 +1,4 @@
-import { CONTENT_SOURCE, PAGE_SOURCE, type ContentResponse, type PageRequest } from '@/shared/bridge';
+import { CONTENT_SOURCE, PAGE_SOURCE, REFERRER_REQUEST, type ContentResponse, type PageRequest } from '@/shared/bridge';
 import type { ServerMessage } from '@/shared/messages';
 
 /** Relays dapp.* requests from the injected provider to the background. */
@@ -6,6 +6,12 @@ export default defineContentScript({
   matches: ['http://*/*', 'https://*/*'],
   runAt: 'document_start',
   main() {
+    // The popup asks which page led here, to credit its owner as referrer. Only the extension can ask.
+    browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (value: string | null) => void) => {
+      if (sender.id !== browser.runtime.id || (message as { kind?: string } | null)?.kind !== REFERRER_REQUEST) return;
+      sendResponse(document.referrer || null);
+    });
+
     window.addEventListener('message', (event: MessageEvent<PageRequest>) => {
       if (event.source !== window || event.data?.source !== PAGE_SOURCE) return;
       const { id, type, payload } = event.data;

@@ -1,3 +1,5 @@
+import { claimActivity } from './claim-activity';
+import { nativeClaims } from './claims';
 import { mnemonicGenerate } from '@polkadot/util-crypto';
 import { browser, type Browser } from 'wxt/browser';
 import { serializeError, WalletError } from '@/shared/errors';
@@ -45,7 +47,7 @@ import { getActivity, getPrefs, getRawLocal, getSites } from './storage';
 import { estimate, getEntry, submit } from './tx';
 import { changePassword, createVault, lock, unlock, verifyPassword } from './vault';
 
-type Context = { origin?: string };
+type Context = { origin?: string; tabId?: number; frameId?: number };
 type Handler<T extends RequestType> = (payload: ParsedPayload<T>, ctx: Context) => Promise<ResponseMap[T]>;
 
 function requireOrigin(ctx: Context): string {
@@ -131,6 +133,14 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return submit(accountId, params);
   },
   'tx.status': ({ id }) => getEntry(id),
+  'claims.activity': () => claimActivity(),
+  'claims.network': () => nativeClaims('network', {}),
+  'claims.recover':payload=>nativeClaims('recover',payload),
+  'claims.page': (payload) => nativeClaims('page', payload),
+  'claims.period': (payload) => nativeClaims('period', payload),
+  'claims.proof': (payload) => nativeClaims('proof', payload),
+  'claims.quote': (payload) => nativeClaims('quote', payload),
+  'claims.submit': (payload) => nativeClaims('submit', payload),
 
   'site.list': () => getSites(),
   'site.revoke': async ({ origin }) => {
@@ -152,7 +162,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
 
   'dapp.enable': ({ appName }, ctx) => dappEnable(requireOrigin(ctx), appName),
   'dapp.accounts': (_, ctx) => dappAccounts(requireOrigin(ctx)),
-  'dapp.signPayload': ({ payload }, ctx) => dappSignPayload(requireOrigin(ctx), payload as never),
+  'dapp.signPayload': ({ payload }, ctx) => dappSignPayload(requireOrigin(ctx), payload as never, ctx),
   'dapp.signRaw': ({ payload }, ctx) => dappSignRaw(requireOrigin(ctx), payload),
 
   'debug.snapshot': async () => {
@@ -229,6 +239,9 @@ async function startTopic(topic: Topic, params: unknown, emit: (data: unknown) =
     case 'likePrice':
       await ensureChain();
       return chain.subscribeLikePrice(emit);
+    case 'likeTerms':
+      await ensureChain();
+      return chain.subscribeLikeTerms(emit);
     case 'requestPrice':
       await ensureChain();
       return chain.subscribeRequestPrice(emit);
@@ -322,7 +335,7 @@ export function registerRouter(): void {
     const trusted = isTrustedSender(sender);
     const origin = trusted ? undefined : senderOrigin(sender);
     record(origin ?? 'extension', msg.type, msg.payload);
-    dispatch(msg.type, msg.payload, { trusted, origin })
+    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId })
       .then((data) => sendResponse({ kind: 'res', id: msg.id, ok: true, data: data ?? null } satisfies ServerMessage))
       .catch((err: unknown) => sendResponse({ kind: 'res', id: msg.id, ok: false, error: serializeError(err) } satisfies ServerMessage));
     return true;

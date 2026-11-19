@@ -8,19 +8,22 @@ import {
   useMatches,
   useNavigate,
 } from '@tanstack/react-router';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { z } from 'zod';
 import type { VaultState, WalletStatus } from '@/shared/types';
 import { Spinner } from '@/ui/components';
 import { useStatus } from '@/ui/hooks';
 import { useTheme } from '@/ui/theme';
 import { Accounts } from './screens/accounts';
-import { Activity, Claim, Like, Send, TxStatusScreen } from './screens/actions';
+import { Activity, Like, Send, TxStatusScreen } from './screens/actions';
+import { Earnings } from './screens/earnings';
 import { Home } from './screens/home';
 import { CreateFlow, ImportFlow, SetPassword, Start, Welcome } from './screens/onboarding';
 import { ChangePassword, ConnectedSites, NetworkSettings, Settings } from './screens/settings';
 import { Unlock, Upgrade } from './screens/unlock';
 import { useUi } from './store';
+
+const NativeClaim = lazy(() => import('./screens/claims').then(module => ({ default: module.NativeClaim })));
 
 /** Which vault states a route may be shown in. Every screen belongs to exactly one top-level state. */
 declare module '@tanstack/react-router' {
@@ -58,7 +61,7 @@ function Root() {
       {status && allowed ? (
         <Outlet />
       ) : (
-        <div className="flex h-full items-center justify-center text-brand">
+        <div className="flex h-full items-center justify-center text-brand-text">
           <Spinner />
         </div>
       )}
@@ -100,12 +103,21 @@ const likeRoute = createRoute({
   validateSearch: z.object({
     url: z.string().optional(),
     count: z.number().int().min(1).optional(),
+    ref: z.string().optional(),
     review: z.boolean().optional(),
   }),
   staticData: { gate: UNLOCKED },
   component: function LikeRoute() {
     return <Like search={likeRoute.useSearch()} />;
   },
+});
+
+const claimRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/claim',
+  validateSearch: z.object({ url: z.string().optional() }),
+  staticData: { gate: UNLOCKED },
+  component: function ClaimRoute() { const { url } = claimRoute.useSearch(); return <Suspense fallback={<Spinner />}><NativeClaim initialUrl={url} /></Suspense>; },
 });
 
 const txRoute = createRoute({
@@ -130,9 +142,10 @@ const routeTree = rootRoute.addChildren([
   route('/home', Home, UNLOCKED),
   likeRoute,
   route('/send', Send, UNLOCKED),
-  route('/claim', Claim, UNLOCKED),
+  claimRoute,
   txRoute,
   route('/activity', Activity, UNLOCKED),
+  route('/earnings', Earnings, UNLOCKED),
   route('/accounts', Accounts, UNLOCKED),
   route('/settings', Settings, UNLOCKED),
   route('/settings/network', NetworkSettings, UNLOCKED),

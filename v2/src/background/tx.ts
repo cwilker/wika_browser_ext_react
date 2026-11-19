@@ -1,3 +1,4 @@
+import {quoteEconomics} from "@wika/core";
 import type { ApiPromise } from '@polkadot/api';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { ISubmittableResult } from '@polkadot/types/types';
@@ -72,7 +73,7 @@ export function validateParams(params: TxParams, ss58Prefix: number): TxParams {
       const url = canonicalUrl(params.url);
       if (params.kind === 'claim') return { kind: 'claim', url };
       const referrerUrl = params.referrerUrl?.trim() ? canonicalUrl(params.referrerUrl) : undefined;
-      return { kind: 'like', url, count: params.count, referrerUrl };
+      return { kind: 'like', url, count: params.count, referrerUrl, ...(params.economicTerms?{economicTerms:params.economicTerms}:{}) };
     }
     case 'send': {
       validateAddress(params.to, ss58Prefix);
@@ -83,6 +84,7 @@ export function validateParams(params: TxParams, ss58Prefix: number): TxParams {
 }
 
 function canonicalUrl(input: string): string {
+  if (new TextEncoder().encode(input).length > MAX_URL_BYTES) throw new WalletError('INVALID', 'That address is too long');
   const url = normalizeUrl(input);
   if (!url) throw new WalletError('INVALID', 'Only http(s) pages can be liked or claimed');
   if (new TextEncoder().encode(url).length > MAX_URL_BYTES) throw new WalletError('INVALID', 'That address is too long');
@@ -103,9 +105,10 @@ function buildExtrinsic(a: ApiPromise, params: TxParams): SubmittableExtrinsic<'
   switch (params.kind) {
     case 'like': {
       // like(url, url_ref, num_likes): url_ref is the referring page; '' for none.
-      return wikaTx(a).likes.like(params.url, params.referrerUrl ?? '', params.count);
+      return params.economicTerms ? a.tx.likes!.likeWithTerms!(params.url,params.count,params.economicTerms.version,params.economicTerms.hash) : wikaTx(a).likes.like(params.url, params.referrerUrl ?? '', params.count);
     }
     case 'claim':
+      if (a.query.owners?.currentPeriod) throw new WalletError('INVALID', 'This node requires a signed publishing proof. Use a Wika page-claim component; this wallet can sign its proof and transaction. The popup claim form is for legacy nodes.');
       return wikaTx(a).owners.requestUrlCheck(params.url);
     case 'send':
       return wikaTx(a).balances.transferKeepAlive(params.to, params.amount);
@@ -127,6 +130,7 @@ export async function estimate(accountId: AccountId, raw: TxParams): Promise<TxE
   const account = await getAccount(accountId);
   const a = await api();
   const params = validateParams(raw, chain.info.ss58Prefix);
+  const economicQuote=await nativeEconomicQuote(a,account.address,params,false);
   const tx = buildExtrinsic(a, params);
   const [info, cost, balanceInfo] = await Promise.all([
     tx.paymentInfo(account.address),
@@ -136,7 +140,7 @@ export async function estimate(accountId: AccountId, raw: TxParams): Promise<TxE
   const fee = BigInt(info.partialFee.toString());
   const total = fee + cost;
   const free = BigInt(decodeBalance(balanceInfo).free);
-  return { fee: fee.toString(), cost: cost.toString(), total: total.toString(), freeBalance: free.toString() };
+  return { economicQuote:economicQuote?.economics,economicTerms:params.kind==='like'?params.economicTerms:undefined,fee: fee.toString(), cost: cost.toString(), total: total.toString(), freeBalance: free.toString() };
 }
 
 // ---- Submitting ------------------------------------------------------------
@@ -166,6 +170,7 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
   const a = await api();
   const params = validateParams(raw, chain.info.ss58Prefix);
   const pair = await getPair(accountId);
+  await nativeEconomicQuote(a,account.address,params,true);
   const tx = buildExtrinsic(a, params);
 
   const [cost, balanceInfo, info] = await Promise.all([
@@ -281,4 +286,12 @@ export async function reconcile(): Promise<void> {
       await patch(entry.id, { status: 'unknown', error: 'Could not read the transaction outcome' });
     }
   }
+}
+
+async function nativeEconomicQuote(a:ApiPromise,payer:string,params:TxParams,requireCommitment:boolean){
+ if(params.kind!=='like' || !a.query.likes?.economicsActive || (await a.query.likes.economicsActive()).toString()!=='true')return;
+ if(params.referrerUrl)throw new WalletError('INVALID','Use a host-signed referral from its website.');
+ const q=await quoteEconomics(a as unknown as Parameters<typeof quoteEconomics>[0],payer,params.url,'',params.count,'0',(await a.rpc.chain.getHeader()).hash.toHex());
+ if(requireCommitment && (!params.economicTerms || params.economicTerms.version!==2 || params.economicTerms.hash!==q.termsHash))throw new WalletError('INVALID','TermsChanged: review current payouts before signing.');
+ params.economicTerms={version:2,hash:q.termsHash};return q;
 }

@@ -23,6 +23,7 @@ export type LocalSchema = {
   prefs: Prefs;
   sites: Record<string, SiteGrant>;
   activity: ActivityEntry[];
+  claimOperations: import('@/shared/claims').NativeClaimOperation[];
   /** Pre-2.0 accounts awaiting the upgrade screen, keyed by their old slot ("a1"). */
   legacyAccounts: Record<string, LegacyRecord>;
   /** Last known balances so the popup can paint before the chain answers. */

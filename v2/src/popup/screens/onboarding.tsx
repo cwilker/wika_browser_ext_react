@@ -6,23 +6,50 @@ import { z } from 'zod';
 import { PASSWORD_MIN_LENGTH } from '@/shared/messages';
 import { shortAddress } from '@/shared/units';
 import { client, type ClientError } from '@/ui/client';
-import { Button, Card, CopyButton, Field, Identicon, Input, Notice, Spinner, Textarea } from '@/ui/components';
+import { Button, Card, CopyButton, Field, FileInput, Identicon, Input, Notice, Spinner, Textarea } from '@/ui/components';
 import { cn } from '@/ui/cn';
+import { Icon, Logo, type IconName } from '@/ui/icons';
 import { useRequest, useStatus } from '@/ui/hooks';
 import { PasswordStrength } from '@/ui/PasswordStrength';
-import gettingStarted from '@/assets/gettingStarted.png';
 import { Screen } from '../layout';
+
+const HOW_IT_WORKS: { icon: IconName; title: string; body: string }[] = [
+  { icon: 'like', title: 'A like is a payment', body: 'Each like is a small WIKA payment, made on-chain from this wallet.' },
+  {
+    icon: 'split',
+    title: 'It is split, in the open',
+    body: "Between the page's owner, the page that sent you there, and the people who liked it before you.",
+  },
+  {
+    icon: 'repay',
+    title: 'Later likes pay you back',
+    body: 'People who like the page after you repay you, front of the queue first. Not guaranteed, so like early and well.',
+  },
+];
 
 export function Welcome() {
   const navigate = useNavigate();
   return (
     <Screen>
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-        <img src={gettingStarted} alt="" className="w-48" />
-        <h1 className="text-2xl font-bold">Welcome to Wika</h1>
-        <p className="text-sm text-muted">
-          Like the pages you love with WIKA tokens, and claim the pages you own to collect their likes.
-        </p>
+      <div className="flex flex-1 flex-col justify-center gap-5">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Logo size={52} />
+          <h1 className="text-2xl font-bold">Welcome to Wika</h1>
+          <p className="text-sm text-muted">Find good pages, reward the people behind them, and earn when others follow.</p>
+        </div>
+        <ul className="flex flex-col gap-3">
+          {HOW_IT_WORKS.map((step) => (
+            <li key={step.title} className="flex gap-3">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand-text">
+                <Icon name={step.icon} />
+              </span>
+              <span>
+                <span className="block text-sm font-semibold">{step.title}</span>
+                <span className="block text-xs leading-relaxed text-muted">{step.body}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
       <div className="flex flex-col gap-2">
         <Button block onClick={() => navigate({ to: '/password', search: { next: 'create' } })}>
@@ -140,7 +167,7 @@ export function SeedConfirm({ words, onConfirmed, onBack }: { words: string[]; o
               onClick={() => setAnswers((prev) => prev.map((a, j) => (j === i ? null : a)))}
               className={cn(
                 'flex items-center justify-between rounded-xl border px-3 py-2 text-left text-sm',
-                i === active ? 'border-brand' : 'border-line',
+                i === active ? 'border-brand-text' : 'border-line',
                 wrong && 'border-danger',
               )}
               aria-label={`Word number ${pos + 1}`}
@@ -158,7 +185,7 @@ export function SeedConfirm({ words, onConfirmed, onBack }: { words: string[]; o
             key={key}
             disabled={active === -1}
             onClick={() => setAnswers((prev) => prev.map((a, j) => (j === active ? word : a)))}
-            className="rounded-full border border-line bg-surface px-3 py-1 font-mono text-xs hover:border-brand disabled:opacity-50"
+            className="rounded-full border border-line bg-surface px-3 py-1 font-mono text-xs hover:border-brand-text focus-visible:outline-2 focus-visible:outline-brand-text disabled:opacity-50"
           >
             {word}
           </button>
@@ -397,7 +424,10 @@ export function ImportFlow() {
             type="button"
             aria-selected={tab === t}
             onClick={() => setTab(t)}
-            className={cn('rounded-lg py-1.5 font-medium', tab === t ? 'bg-surface shadow-sm' : 'text-muted')}
+            className={cn(
+              'rounded-lg py-1.5 font-medium focus-visible:outline-2 focus-visible:outline-brand-text',
+              tab === t ? 'bg-surface shadow-sm' : 'text-muted hover:text-fg',
+            )}
           >
             {t === 'phrase' ? 'Recovery phrase' : 'JSON backup'}
           </button>
@@ -419,14 +449,12 @@ export function ImportFlow() {
         </Field>
       ) : (
         <>
-          <Field label="Backup file" htmlFor="file" error={jsonError} hint={json?.name}>
-            <input
+          <Field label="Backup file" htmlFor="file" error={jsonError}>
+            <FileInput
               id="file"
-              type="file"
               accept="application/json,.json"
-              className="text-sm"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
+              fileName={json?.name}
+              onFile={async (file) => {
                 setJsonError(undefined);
                 setJson(null);
                 if (!file) return;

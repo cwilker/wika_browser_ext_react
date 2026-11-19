@@ -4,6 +4,18 @@ import { createWalletWithAccount, loadBackground } from './helpers';
 
 const ORIGIN = 'https://dapp.test';
 
+async function connectedPayloadChain(genesis: string, extensions: string[], method: string) {
+  const { chain } = await import('@/background/chain');
+  const { TypeRegistry } = await import('@polkadot/types');
+  const registry = new TypeRegistry(); registry.setSignedExtensions(extensions);
+  const create = registry.createType.bind(registry);
+  vi.spyOn(registry, 'createType').mockImplementation(((name: string,...args: unknown[]) => name === 'Call'
+    ? { section:'system',method:'remark',args:[],meta:{args:[]},toHex:()=>method }
+    : create(name,...args)) as typeof registry.createType);
+  chain.info={...chain.info,state:'connected'};
+  vi.spyOn(chain,'ready').mockResolvedValue({genesisHash:{toHex:()=>genesis},registry,tx:()=>({paymentInfo:async()=>({partialFee:1n})})} as never);
+}
+
 describe('dapp boundary', () => {
   it('pages may only call dapp.*', async () => {
     const bg = await loadBackground();
@@ -95,11 +107,11 @@ describe('dapp boundary', () => {
       signedExtensions: ['CheckSpecVersion', 'CheckTxVersion', 'CheckGenesis', 'CheckMortality', 'CheckNonce', 'ChargeTransactionPayment'],
       version: 4,
     };
+    await connectedPayloadChain(payload.genesisHash,payload.signedExtensions,payload.method);
     const signing = bg.page<{ id: number; signature: `0x${string}` }>(ORIGIN, 'dapp.signPayload', { payload });
     await vi.waitFor(() => expect(bg.sites.listApprovals()).toHaveLength(1));
     const approval = bg.sites.listApprovals()[0]!;
-    // Offline (no chain): nothing is decoded, and the review shows the raw call and a warning.
-    expect(approval).toMatchObject({ kind: 'signPayload', origin: ORIGIN, call: null, genesisMatches: false });
+    expect(approval).toMatchObject({ kind:'signPayload',origin:ORIGIN,call:{section:'system',method:'remark'},genesisMatches:true });
     expect(approval.kind === 'signPayload' && approval.raw.method).toBe(payload.method);
     await bg.call('approval.resolve', { id: approval.id, approved: true });
 
@@ -113,7 +125,7 @@ describe('dapp boundary', () => {
     expect(signatureVerify(encoded, signature, account.address).isValid).toBe(true);
   });
 
-  it('a rejected signPayload signs nothing', async () => {
+  it('an offline signPayload is refused before approval', async () => {
     const bg = await loadBackground();
     const { account } = await createWalletWithAccount(bg);
     await bg.storage.setLocal({ sites: { [ORIGIN]: { accounts: [account.id], grantedAt: 1 } } });
@@ -123,9 +135,8 @@ describe('dapp boundary', () => {
         nonce: '0x0', specVersion: '0x0', tip: '0x0', transactionVersion: '0x0', signedExtensions: [], version: 4,
       },
     });
-    await vi.waitFor(() => expect(bg.sites.listApprovals()).toHaveLength(1));
-    await bg.call('approval.resolve', { id: bg.sites.listApprovals()[0]!.id, approved: false });
-    await expect(signing).rejects.toMatchObject({ code: 'REJECTED' });
+    await expect(signing).rejects.toMatchObject({ code:'INVALID' });
+    expect(bg.sites.listApprovals()).toHaveLength(0);
   });
 
   it('already-connected sites enable without a prompt', async () => {

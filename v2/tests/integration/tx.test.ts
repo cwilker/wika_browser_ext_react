@@ -107,8 +107,8 @@ describe('tx.submit', () => {
       accountId: account.id,
       params: { kind: 'like', url: 'https://Example.com/post/?utm_source=x', count: 2 },
     });
-    expect(entry.params).toEqual({ kind: 'like', url: 'https://example.com/post', count: 2, referrerUrl: undefined });
-    expect(mock.api.tx.likes.like).toHaveBeenCalledWith('https://example.com/post', '', 2);
+    expect(entry.params).toEqual({ kind: 'like', url: 'https://example.com/post/?utm_source=x', count: 2, referrerUrl: undefined });
+    expect(mock.api.tx.likes.like).toHaveBeenCalledWith('https://example.com/post/?utm_source=x', '', 2);
     // The entry was written before the extrinsic reached the node.
     expect(statusAtSend).toBe('pending');
 
@@ -121,7 +121,7 @@ describe('tx.submit', () => {
     expect(mock.unsub).toHaveBeenCalled();
     expect(fakeBrowser.notifications.create).toHaveBeenCalledWith(
       entry.id,
-      expect.objectContaining({ title: 'Transaction finalized', message: 'https://example.com/post received 2 likes' }),
+      expect.objectContaining({ title: 'Transaction finalized', message: 'https://example.com/post/?utm_source=x received 2 likes' }),
     );
   });
 
@@ -132,7 +132,7 @@ describe('tx.submit', () => {
       accountId: account.id,
       params: { kind: 'like', url: 'https://a.com', count: 1, referrerUrl: 'HTTPS://Blog.example/post/?utm_source=x' },
     });
-    expect(mock.api.tx.likes.like).toHaveBeenCalledWith('https://a.com/', 'https://blog.example/post', 1);
+    expect(mock.api.tx.likes.like).toHaveBeenCalledWith('https://a.com/', 'https://blog.example/post/?utm_source=x', 1);
   });
 
   it('decodes a module error into a failed entry', async () => {
@@ -306,5 +306,18 @@ describe('reconcile after a worker restart', () => {
     await seed([{ status: 'sending' }]);
     await tx.reconcile();
     expect((await activity())[0]!.status).toBe('sending');
+  });
+});
+
+
+describe('safe claims capability boundary', () => {
+  it('refuses the legacy popup claim on safe-claim nodes before fees or broadcast', async () => {
+    const mock = createApi();
+    Object.assign(mock.api.query.owners, { currentPeriod: vi.fn() });
+    const { account } = await setup(mock.api);
+    await expect(bg.call('tx.estimate', {accountId: account.id, params: {kind:'claim', url:'https://a.com/'}})).rejects.toThrow('signed publishing proof');
+    await expect(bg.call('tx.submit', {accountId: account.id, params: {kind:'claim', url:'https://a.com/'}})).rejects.toThrow('signed publishing proof');
+    expect(mock.api.tx.owners.requestUrlCheck).not.toHaveBeenCalled();
+    expect(mock.extrinsic.signAndSend).not.toHaveBeenCalled();
   });
 });

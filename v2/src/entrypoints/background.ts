@@ -1,3 +1,4 @@
+import { reconcileClaimOperations } from "@/background/claim-activity";
 import { registerAutoLock } from '@/background/autolock';
 import { bus } from '@/background/bus';
 import { ensureCrypto } from '@/background/keyring';
@@ -22,6 +23,7 @@ export default defineBackground({
       await restrictSessionAccess();
       await runStartupMigrations();
       await ensureCrypto();
+      await reconcileClaimOperations();
     })();
     // Requests wait for migrations so they never see the legacy schema.
     gateOnStartup(startup);

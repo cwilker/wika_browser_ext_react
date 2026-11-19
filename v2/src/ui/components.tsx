@@ -1,7 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { polkadotIcon } from '@polkadot/ui-shared';
 import { forwardRef, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import type { NetworkKind } from '@/shared/networks';
+import { shortAddress } from '@/shared/units';
 import { cn } from './cn';
+import { Icon } from './icons';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -15,11 +18,11 @@ export const Button = forwardRef<
       disabled={disabled || busy}
       className={cn(
         'inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition',
-        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50',
+        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-50',
         variant === 'primary' && 'brand-gradient text-white shadow-sm hover:brightness-105',
         variant === 'secondary' && 'border border-line bg-surface text-fg hover:bg-bg',
-        variant === 'ghost' && 'text-brand-deep hover:bg-brand/10',
-        variant === 'danger' && 'bg-danger text-white hover:brightness-105',
+        variant === 'ghost' && 'text-brand-text hover:bg-brand/10',
+        variant === 'danger' && 'bg-danger-fill text-white hover:brightness-110',
         block && 'w-full',
         className,
       )}
@@ -60,7 +63,7 @@ export function Field({ label, error, hint, children, htmlFor }: { label: string
 }
 
 const inputClass =
-  'w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-sm text-fg placeholder:text-muted/70 focus:border-brand focus:outline-none aria-[invalid=true]:border-danger';
+  'w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-sm text-fg placeholder:text-muted focus:border-brand-text focus:outline-none focus:ring-1 focus:ring-brand-text aria-[invalid=true]:border-danger aria-[invalid=true]:ring-danger';
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
   return <input ref={ref} className={cn(inputClass, className)} {...rest} />;
@@ -174,5 +177,84 @@ export function StatRow({ label, value, strong }: { label: string; value: ReactN
       <span className="text-muted">{label}</span>
       <span className="text-right tabular-nums">{value}</span>
     </div>
+  );
+}
+
+const KIND_LABEL: Record<NetworkKind, string> = { mainnet: 'Mainnet', testnet: 'Testnet', local: 'Local', custom: 'Custom' };
+
+/** Which kind of chain a signature lands on; mainnet is the one that carries real value. */
+export function NetworkBadge({ kind, className }: { kind: NetworkKind; className?: string }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center rounded-full px-1.5 py-px text-[10px] font-semibold uppercase leading-4 tracking-wide',
+        kind === 'mainnet' && 'bg-ok/10 text-ok',
+        kind === 'testnet' && 'bg-warn/10 text-warn',
+        (kind === 'local' || kind === 'custom') && 'bg-muted/10 text-muted',
+        className,
+      )}
+    >
+      {KIND_LABEL[kind]}
+    </span>
+  );
+}
+
+/** Network name plus its kind, for the top of every review and signing screen. */
+export function NetworkRow({ name, kind }: { name: string; kind: NetworkKind }) {
+  return (
+    <StatRow
+      label="Network"
+      value={
+        <span className="inline-flex items-center gap-1.5">
+          {name}
+          <NetworkBadge kind={kind} />
+        </span>
+      }
+    />
+  );
+}
+
+/** An account as the signer sees it: icon, name, short address. */
+export function AccountChip({ name, address }: { name: string; address: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2">
+      <Identicon address={address} size={20} />
+      <span className="truncate">{name}</span>
+      <span className="font-mono text-xs text-muted">{shortAddress(address)}</span>
+    </span>
+  );
+}
+
+/** The whole address, grouped in fours so it can be checked against the source character by character. */
+export function FullAddress({ address }: { address: string }) {
+  return (
+    <span className="flex items-start gap-2">
+      <Identicon address={address} size={24} />
+      <span className="break-all font-mono text-xs leading-5">{address.match(/.{1,4}/g)?.join(' ')}</span>
+    </span>
+  );
+}
+
+/** A file picker that looks like the rest of the form instead of the browser's default control. */
+export function FileInput({
+  id,
+  accept,
+  fileName,
+  onFile,
+}: {
+  id: string;
+  accept: string;
+  fileName?: string;
+  onFile: (file: File | undefined) => void;
+}) {
+  return (
+    <label
+      htmlFor={id}
+      className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-line bg-surface px-3 py-2.5 text-sm hover:border-brand-text focus-within:border-brand-text focus-within:ring-1 focus-within:ring-brand-text"
+    >
+      <Icon name="file" className="text-muted" />
+      <span className={cn('truncate', !fileName && 'text-muted')}>{fileName ?? 'Choose a backup file (.json)'}</span>
+      <input id={id} type="file" accept={accept} className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} />
+    </label>
   );
 }

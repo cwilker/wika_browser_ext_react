@@ -6,13 +6,15 @@ import { PASSWORD_MIN_LENGTH } from '@/shared/messages';
 import { CUSTOM_NETWORK_PREFIX, getNetwork, isValidEndpoint, NETWORKS } from '@/shared/networks';
 import type { AccountMeta, Theme } from '@/shared/types';
 import { client } from '@/ui/client';
-import { Button, Card, Field, Input, Notice, Spinner } from '@/ui/components';
+import { Button, Card, ConfirmDialog, Field, Input, NetworkBadge, Notice, Spinner } from '@/ui/components';
+import { Icon } from '@/ui/icons';
 import { cn } from '@/ui/cn';
 import { useConnection, useRequest, useStatus } from '@/ui/hooks';
 import { PasswordStrength } from '@/ui/PasswordStrength';
 import { Screen } from '../layout';
 
-const selectClass = 'rounded-lg border border-line bg-surface px-2 py-1.5 text-sm';
+const selectClass =
+  'rounded-lg border border-line bg-surface px-2 py-1.5 text-sm focus:border-brand-text focus:outline-none focus:ring-1 focus:ring-brand-text';
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -25,17 +27,57 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 function NavRow({ to, label, detail }: { to: '/settings/network' | '/settings/sites' | '/settings/password'; label: string; detail?: string }) {
   return (
-    <Link to={to} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+    <Link
+      to={to}
+      className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 text-sm hover:bg-bg focus-visible:outline-2 focus-visible:outline-brand-text"
+    >
       <span>{label}</span>
-      <span className="flex items-center gap-1 text-xs text-muted">
-        {detail}
-        <span aria-hidden>›</span>
+      <span className="flex min-w-0 items-center gap-1 text-xs text-muted">
+        <span className="truncate">{detail}</span>
+        <Icon name="chevronRight" />
       </span>
     </Link>
   );
 }
 
 const AUTO_LOCK = [1, 5, 15, 30, 60, 240];
+
+/** One style for every removal in settings: a quiet ghost button, then a confirmation. */
+function RemoveButton({ label, title, body, onConfirm }: { label: string; title: string; body: string; onConfirm: () => Promise<unknown> }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <>
+      <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => setOpen(true)}>
+        {label}
+      </Button>
+      <ConfirmDialog open={open} onOpenChange={setOpen} title={title}>
+        <p>{body}</p>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            block
+            variant="danger"
+            busy={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+                setOpen(false);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {label}
+          </Button>
+        </div>
+      </ConfirmDialog>
+    </>
+  );
+}
 
 export function Settings() {
   const navigate = useNavigate();
@@ -113,33 +155,35 @@ export function NetworkSettings() {
           const selected = id === prefs.networkId;
           const custom = id.startsWith(CUSTOM_NETWORK_PREFIX);
           return (
-            <li key={id} className={cn('flex items-center gap-2 rounded-xl border p-3', selected ? 'border-brand' : 'border-line')}>
+            <li key={id} className={cn('flex items-center gap-2 rounded-xl border bg-surface p-3', selected ? 'border-brand-text' : 'border-line')}>
               <button
                 type="button"
                 role="radio"
                 aria-checked={selected}
                 onClick={() => update.mutate({ networkId: id })}
-                className="min-w-0 flex-1 text-left"
+                className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-text"
               >
-                <p className="text-sm font-semibold">{network.name}</p>
+                <p className="flex items-center gap-2 text-sm font-semibold">
+                  <span className="truncate">{network.name}</span>
+                  <NetworkBadge kind={network.kind} />
+                </p>
                 <p className="truncate text-xs text-muted">{network.endpoints[0]}</p>
                 {selected && connection && (
                   <p className={cn('text-xs', connection.state === 'connected' ? 'text-ok' : 'text-warn')}>{connection.state}</p>
                 )}
               </button>
               {custom && (
-                <Button
-                  variant="ghost"
-                  className="px-2 py-1 text-xs"
-                  onClick={() =>
-                    update.mutate({
+                <RemoveButton
+                  label="Remove"
+                  title={`Remove ${network.name}?`}
+                  body={selected ? `You'll switch back to ${NETWORKS[0]!.name}.` : 'You can add it again at any time.'}
+                  onConfirm={() =>
+                    update.mutateAsync({
                       customEndpoints: prefs.customEndpoints.filter((e) => `${CUSTOM_NETWORK_PREFIX}${e}` !== id),
                       ...(selected ? { networkId: NETWORKS[0]!.id } : {}),
                     })
                   }
-                >
-                  Remove
-                </Button>
+                />
               )}
             </li>
           );
@@ -189,16 +233,15 @@ export function ConnectedSites() {
                 {grant.accounts.map((id) => byId.get(id)?.name).filter(Boolean).join(', ') || 'No accounts'}
               </p>
             </div>
-            <Button
-              variant="ghost"
-              className="px-2 py-1 text-xs text-danger"
-              onClick={async () => {
+            <RemoveButton
+              label="Revoke"
+              title={`Disconnect ${origin}?`}
+              body="The site will no longer see your addresses or be able to ask you to sign. It can ask to connect again."
+              onConfirm={async () => {
                 await revoke.mutateAsync({ origin });
                 await sites.refetch();
               }}
-            >
-              Revoke
-            </Button>
+            />
           </li>
         ))}
       </ul>

@@ -1,8 +1,10 @@
+import { ApiPromise, WsProvider } from '@polkadot/api';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Keyring } from '@polkadot/keyring';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onboard, PASSWORD, test } from './fixtures';
@@ -10,28 +12,11 @@ import { expect, onboard, PASSWORD, test } from './fixtures';
 /**
  * Live-chain tests need a Wika dev node (randombishop/wika_node 4.x, `wika-node --dev`)
  * at WIKA_NODE_URL, e.g. ws://127.0.0.1:9944. //Alice is funded on dev chains, and the
- * node verifies URL ownership itself (its keystore holds the //Alice//ownr verifier key).
- * The node must be able to reach this machine's 127.0.0.1 to fetch the claimed page.
+ * test starts an external verifier with development-only website fixtures.
  */
 const NODE = process.env.WIKA_NODE_URL;
 const DEV_PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
 const BOB = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
-const ALICE_PUBLIC_KEY = 'd43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d';
-
-/** A page that carries Alice's ownership mark, for the verifier to find. */
-async function servePageOwnedByAlice(): Promise<{ server: Server; url: string }> {
-  const server = createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(
-      `<!doctype html><html><head><title>Alice's page</title>` +
-        `<meta name="wika" content="wika.network/author/${ALICE_PUBLIC_KEY}"></head>` +
-        `<body><p>Hello from Alice.</p></body></html>`,
-    );
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  return { server, url: `http://127.0.0.1:${port}/alice-${Date.now()}` };
-}
 
 /** v1 has no derivation-path UI, so //Alice comes in as a JSON backup. */
 async function aliceBackup(): Promise<string> {
@@ -55,7 +40,7 @@ test.describe('against a dev node', () => {
   test.skip(!NODE, 'set WIKA_NODE_URL to run chain tests');
 
   test('likes a page, claims it, and sends WIKA', async ({ popup }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(420_000);
     await onboard(popup);
     await popup.getByRole('link', { name: 'Switch account' }).click();
     await popup.getByRole('button', { name: 'Import' }).click();
@@ -75,39 +60,45 @@ test.describe('against a dev node', () => {
     await popup.getByRole('button', { name: 'Back' }).click();
 
     // Like
-    await popup.getByRole('link', { name: 'Like' }).click();
+    await popup.getByRole('link', { name: 'Like a page by address' }).click();
     await popup.getByLabel('Page address').fill('https://example.com/');
     await popup.getByRole('button', { name: 'Review' }).click();
     await popup.getByRole('button', { name: 'Confirm and sign' }).click();
-    await expect(popup.getByText(/received 1 like/)).toBeVisible({ timeout: 60_000 });
+    await expect(popup.getByText('You liked example.com once.')).toBeVisible({ timeout: 60_000 });
     await popup.getByRole('button', { name: 'Done' }).click();
 
-    // A second like on the same page is a module error (AlreadyInQueue), decoded for the user.
-    await popup.getByRole('link', { name: 'Like' }).click();
+    // The chain allows one like per account per page (AlreadyInQueue), so the form stops a second one before signing.
+    await popup.getByRole('link', { name: 'Like a page by address' }).click();
     await popup.getByLabel('Page address').fill('https://example.com/');
-    await popup.getByRole('button', { name: 'Review' }).click();
-    await popup.getByRole('button', { name: 'Confirm and sign' }).click();
-    await expect(popup.getByText(/likes\.AlreadyInQueue/)).toBeVisible({ timeout: 60_000 });
-    await popup.getByRole('button', { name: 'Done' }).click();
+    await expect(popup.getByText('You already liked this page. Each account can like a page once.')).toBeVisible({ timeout: 30_000 });
+    await expect(popup.getByRole('button', { name: 'Review' })).toBeDisabled();
+    await popup.getByRole('button', { name: 'Back' }).click();
 
-    // Claim a page that carries Alice's mark. The node's verifier fetches it, commits, reveals,
-    // and the tally makes Alice the owner about 12 blocks (~72 s) after the request.
-    const page = await servePageOwnedByAlice();
+    // Native signed-head claim workflow against the candidate node and real verifier.
+    const api = await ApiPromise.create({ provider: new WsProvider(NODE!) });
+    const directory = await mkdtemp(join(tmpdir(), 'wika-popup-claim-'));
+    const url = `https://popup-claims.example/author-${Date.now()}`;
+    const fixturePath = resolve(process.env.WIKA_NODE_CHECKOUT ?? '../../wika_node', 'compatibility/src/claims-fixture.mjs');
+    const { claimFixture } = await import(pathToFileURL(fixturePath).href);
+    const fixture = await claimFixture(api, directory, url);
     try {
-      await popup.getByRole('link', { name: 'Claim' }).click();
-      await popup.getByLabel('Page address').fill(page.url);
-      await expect(popup.getByText(`wika.network/author/${ALICE_PUBLIC_KEY}`)).toBeVisible();
-      await popup.getByRole('button', { name: 'Review' }).click();
-      await popup.getByRole('button', { name: 'Confirm and sign' }).click();
-      await expect(popup.getByText(/Verifiers will now fetch the page/)).toBeVisible({ timeout: 60_000 });
-      await popup.getByRole('button', { name: 'Done' }).click();
-      await popup.getByRole('link', { name: 'Claim' }).click();
-      await popup.getByLabel('Page address').fill(page.url);
-      await expect(popup.getByText('You already own this page.')).toBeVisible({ timeout: 150_000 });
-      await expect(popup.getByText(/approved \(1\/1 yes\)/)).toBeVisible();
-      await popup.getByRole('button', { name: 'Back' }).click();
+      await popup.getByRole('link', { name: 'Claim', exact: true }).click();
+      await popup.getByLabel('Page address').fill(url);
+      await popup.getByRole('button', { name: 'Connect wallet' }).click();
+      await popup.getByRole('button', { name: 'Sign publishing proof' }).click();
+      const tag = popup.getByLabel('Publish exactly one tag in the server-delivered HTML head');
+      await expect(tag).toHaveValue(/wika-claim-v1:/);
+      const content = (await tag.inputValue()).match(/content="([^"]+)"/)![1]!;
+      await fixture.publish({ content });
+      await popup.getByRole('button', { name: 'Published the tag — review claim' }).click();
+      await expect(popup.getByRole('heading', { name: 'Review before signing' })).toBeVisible();
+      await popup.getByRole('button', { name: 'Submit for wallet approval' }).click();
+      await expect(popup.getByText(/Transaction finalized:/)).toBeVisible({ timeout: 60000 });
+      await expect(popup.getByText(/Current wallet: 5Grwva/)).toBeVisible({ timeout: 150000 });
+      await popup.screenshot({ path: resolve('test-results/native-claims.png'), fullPage: true });
+      await popup.getByRole('button', { name: 'Back', exact: true }).click();
     } finally {
-      page.server.close();
+      await fixture.stop(); await api.disconnect(); await rm(directory, { recursive: true, force: true });
     }
 
     // Send

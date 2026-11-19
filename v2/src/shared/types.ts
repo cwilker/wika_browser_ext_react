@@ -62,21 +62,42 @@ export const MAX_URL_BYTES = 254;
 /** owners pallet: the page must contain this prefix followed by the hex public key. */
 export const OWNERSHIP_MARK_PREFIX = 'wika.network/author/';
 
+/**
+ * How a like is paid out (likes pallet storage). Shares are whole percentages of the price;
+ * whatever they leave goes to the likes pot. Each liker is owed `rounds` likes' worth of the
+ * earlier-likers share for every like they give, paid from later likes.
+ */
+export type LikeTerms = {
+  price: string;
+  shareAuthor: number;
+  shareReferrer: number;
+  sharePreviousLikers: number;
+  rounds: number;
+  model?:number;
+};
+
+/** Pallet defaults, for chains that predate the configurable shares. */
+export const DEFAULT_LIKE_SHARES = { shareAuthor: 33, shareReferrer: 33, sharePreviousLikers: 33, rounds: 4 } as const;
+
 export type UrlInfo = {
   url: string;
   likes: string;
+  economics?: import("@wika/core").PageEconomics;
   owner: string | null;
   /** Pending ownership check request (owners.requests: block, account). */
   request: { block: string; requester: string } | null;
   /** Last ownership check result (owners.results). */
   result: { block: string; votes: number; votesYes: number; approved: boolean; mark: string } | null;
-  /** The given account's like on this URL (likes.likes); one per account per URL. */
+  /**
+   * The given account's like on this URL (likes.likes); one per account per URL. `rounds` is
+   * how many likes' worth of the earlier-likers share is still owed to it.
+   */
   mine: { likesBefore: string; count: string; rounds: string } | null;
 };
 
 export type TxParams =
   /** referrerUrl: the page that sent the user here; its owner earns a share. */
-  | { kind: 'like'; url: string; referrerUrl?: string; count: number }
+  | { kind: 'like'; url: string; referrerUrl?: string; count: number; economicTerms?: {version:2;hash:string} }
   | { kind: 'send'; to: string; amount: string }
   | { kind: 'claim'; url: string };
 
@@ -102,6 +123,8 @@ export type ActivityEntry = {
 };
 
 export type TxEstimate = {
+  economicQuote?: import("@wika/core").EconomicTerms;
+  economicTerms?: {version:2;hash:string};
   fee: string;
   /** Tokens the action itself costs on top of the fee (likes or claim price, or amount sent). */
   cost: string;
@@ -126,8 +149,14 @@ export type PendingApproval =
       address: string;
       accountName: string;
       call: DecodedCall | null;
+      networkName: string;
+      networkId: string;
+      /** Estimated fee in planck, when the call decodes on the connected chain. */
+      fee: string | null;
       raw: { method: string; genesisHash: string; specVersion: string; nonce: string; tip: string };
       genesisMatches: boolean;
+      economics?: import('../background/economics').EconomicApproval;
+      referral?: { target: string; source: string; owner: string; recipient: string; amount: string; cost: string; count: number };
       createdAt: number;
     }
   | {
@@ -139,6 +168,7 @@ export type PendingApproval =
       data: string;
       /** UTF-8 rendering of data when it decodes cleanly. */
       text: string | null;
+      publishingProof?: { page: string; genesisHash: string; expiresAt: string; nonce: string };
       createdAt: number;
     };
 

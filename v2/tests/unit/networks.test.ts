@@ -12,6 +12,13 @@ describe('networks', () => {
     });
   });
 
+  it('labels each network with its kind, so signing screens can say which chain it is', () => {
+    expect(getNetwork('wika-testnet').kind).toBe('testnet');
+    expect(getNetwork('custom:ws://127.0.0.1:9945').kind).toBe('local');
+    expect(getNetwork('custom:ws://localhost:9944').kind).toBe('local');
+    expect(getNetwork('custom:wss://node.example:443').kind).toBe('custom');
+  });
+
   it('accepts only websocket endpoints', () => {
     expect(isValidEndpoint('wss://a.b')).toBe(true);
     expect(isValidEndpoint('ws://127.0.0.1:9944')).toBe(true);

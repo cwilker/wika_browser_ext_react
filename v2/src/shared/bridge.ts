@@ -1,5 +1,7 @@
 /** window.postMessage envelope between the injected provider and the content script. */
 export const PAGE_SOURCE = 'wika-wallet:page';
+/** Popup → content script: which page referred the active tab (its document.referrer). */
+export const REFERRER_REQUEST = 'wika-wallet:referrer';
 export const CONTENT_SOURCE = 'wika-wallet:content';
 
 export type PageRequest = { source: typeof PAGE_SOURCE; id: string; type: string; payload: unknown };

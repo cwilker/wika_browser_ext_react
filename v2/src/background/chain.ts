@@ -1,8 +1,9 @@
+import {getPageEconomics} from "@wika/core";
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { unwrapStorageType } from '@polkadot/types';
 import type { StorageEntry } from '@polkadot/types/primitive/types';
 import { getNetwork } from '@/shared/networks';
-import type { Balance, ConnectionInfo, UrlInfo } from '@/shared/types';
+import { DEFAULT_LIKE_SHARES, type Balance, type ConnectionInfo, type LikeTerms, type UrlInfo } from '@/shared/types';
 import { readPrivately, type Rpc } from './bucket';
 import { getLocal, setLocal } from './storage';
 import { wikaQuery } from './wika-api';
@@ -367,6 +368,31 @@ class Chain {
     );
   }
 
+  /** The price with the split and repayment rounds, read once per connection (they change by governance only). */
+  subscribeLikeTerms(listener: Listener): Unsub {
+    return this.subscribe(
+      'likeTerms',
+      async (api, emit) => {
+        const likes = api.query.likes as unknown as Record<string, unknown>;
+        const read = async (storage: string, fallback: number): Promise<number> => {
+          const query = likes[storage];
+          return typeof query === 'function' ? Number(str(await (query as () => Promise<unknown>)())) : fallback;
+        };
+        const d = DEFAULT_LIKE_SHARES;
+        const [shareAuthor, shareReferrer, sharePreviousLikers, rounds] = await Promise.all([
+          read('shareAuthor', d.shareAuthor),
+          read('shareReferrer', d.shareReferrer),
+          read('sharePreviousLikers', d.sharePreviousLikers),
+          read('numRoundsToRewardLikers', d.rounds),
+        ]);
+        return wikaQuery(api).likes.likePrice((v) =>
+          emit({ price: str(v), shareAuthor, shareReferrer, sharePreviousLikers, rounds } satisfies LikeTerms),
+        ) as unknown as Promise<Unsub>;
+      },
+      listener,
+    );
+  }
+
   subscribeRequestPrice(listener: Listener): Unsub {
     return this.subscribe(
       'requestPrice',
@@ -408,6 +434,8 @@ class Chain {
             if (run !== latest) return;
             const values = raws.map((raw, i) => decode(lookups[i]![0], raw));
             const info = decodeUrlInfo(url, [values[0], values[1], values[2], values[3], address ? values[4] : undefined]);
+            if(api.query.likes?.economicsActive) info.economics=await getPageEconomics(api as unknown as Parameters<typeof getPageEconomics>[0],url,at);
+            if(run!==latest)return;
             const json = JSON.stringify(info);
             if (json !== last) {
               last = json;

@@ -5,6 +5,7 @@ import { shortAddress } from '@/shared/units';
 import type { AccountMeta } from '@/shared/types';
 import { Button, ConfirmDialog, CopyButton, Field, Identicon, Input, Notice } from '@/ui/components';
 import { cn } from '@/ui/cn';
+import { Icon } from '@/ui/icons';
 import { useRequest, useStatus, useTopic } from '@/ui/hooks';
 import { useFormat } from '../format';
 import { Screen } from '../layout';
@@ -17,25 +18,29 @@ function AccountRow({ account, selected, onAction }: { account: AccountMeta; sel
   const { data: balance } = useTopic('balance', { address: account.address });
   const fmt = useFormat();
   return (
-    <li className={cn('flex items-center gap-3 rounded-xl border p-2.5', selected ? 'border-brand bg-brand/5' : 'border-line bg-surface')}>
+    <li className={cn('flex items-center gap-3 rounded-xl border p-2.5', selected ? 'border-brand-text bg-brand/5' : 'border-line bg-surface')}>
       <button
         type="button"
-        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        aria-current={selected || undefined}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-text"
         onClick={async () => {
           await select.mutateAsync({ id: account.id });
           await navigate({ to: '/home' });
         }}
       >
         <Identicon address={account.address} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{account.name}</p>
-          <p className="font-mono text-xs text-muted">{shortAddress(account.address)}</p>
+          <p className="whitespace-nowrap font-mono text-xs text-muted">{shortAddress(account.address)}</p>
         </div>
-        <span className="ml-auto text-xs tabular-nums text-muted">{balance ? fmt.amount(balance.free, 2) : ''}</span>
+        <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted">{balance ? fmt.amount(balance.free, 2) : ''}</span>
       </button>
       <Menu.Root>
-        <Menu.Trigger aria-label={`Options for ${account.name}`} className="rounded-lg px-2 py-1 text-muted hover:bg-bg">
-          ⋯
+        <Menu.Trigger
+          aria-label={`Options for ${account.name}`}
+          className="rounded-lg p-1.5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-brand-text"
+        >
+          <Icon name="more" className="h-5 w-5" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Content align="end" className="z-10 min-w-44 rounded-xl border border-line bg-surface p-1 text-sm text-fg shadow-lg">
@@ -51,7 +56,7 @@ function AccountRow({ account, selected, onAction }: { account: AccountMeta; sel
                 key={action}
                 onSelect={() => onAction(action)}
                 className={cn(
-                  'cursor-pointer rounded-lg px-3 py-2 outline-none data-[highlighted]:bg-bg',
+                  'cursor-pointer rounded-lg px-3 py-2 outline-none data-[highlighted]:bg-brand/15',
                   action === 'forget' && 'text-danger',
                 )}
               >
