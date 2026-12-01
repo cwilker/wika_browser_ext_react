@@ -70,6 +70,28 @@ describe('vault lifecycle', () => {
     await expect(bg.call('account.exportJson', { id: account.id, password: PASSWORD })).resolves.toBeTruthy();
   });
 
+  it('stays locked while the session key is being removed', async () => {
+    const bg = await loadBackground();
+    await createWalletWithAccount(bg);
+    const remove = fakeBrowser.storage.session.remove.bind(fakeBrowser.storage.session);
+    let finishRemoval!: () => void;
+    const removal = new Promise<void>(resolve => { finishRemoval = resolve; });
+    const delayed = vi.spyOn(fakeBrowser.storage.session, 'remove').mockImplementationOnce(async keys => {
+      await removal;
+      await remove(keys);
+    });
+    const locking = bg.vault.lock();
+    try {
+      expect(await bg.storage.getSession('vaultKey')).toBeTruthy();
+      expect(await bg.vault.getVaultState()).toBe('locked');
+      await expect(bg.vault.requireUnlocked()).rejects.toMatchObject({ code: 'LOCKED' });
+    } finally {
+      finishRemoval();
+      await locking;
+      delayed.mockRestore();
+    }
+  });
+
   it('locks after a browser restart (session storage cleared)', async () => {
     let bg = await loadBackground();
     await createWalletWithAccount(bg);

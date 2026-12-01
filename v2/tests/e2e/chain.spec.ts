@@ -39,7 +39,7 @@ test('send validation needs no chain', async ({ popup }) => {
 test.describe('against a dev node', () => {
   test.skip(!NODE, 'set WIKA_NODE_URL to run chain tests');
 
-  test('likes a page, claims it, and sends WIKA', async ({ popup }) => {
+  test('likes a page, claims it, and sends WIKA', async ({ popup, context, extensionId }) => {
     test.setTimeout(420_000);
     await onboard(popup);
     await popup.getByRole('link', { name: 'Switch account' }).click();
@@ -93,8 +93,16 @@ test.describe('against a dev node', () => {
       await popup.getByRole('button', { name: 'Published the tag — review claim' }).click();
       await expect(popup.getByRole('heading', { name: 'Review before signing' })).toBeVisible();
       await popup.getByRole('button', { name: 'Submit for wallet approval' }).click();
-      await expect(popup.getByText(/Transaction finalized:/)).toBeVisible({ timeout: 60000 });
-      await expect(popup.getByText(/Current wallet: 5Grwva/)).toBeVisible({ timeout: 150000 });
+      await expect(popup.getByText('Claim submitted. Awaiting confirmation.')).toBeVisible({ timeout: 60000 });
+      await popup.getByRole('link', { name: 'View transaction activity' }).click();
+      await expect(popup.getByRole('heading', { name: 'Pending transactions' })).toBeVisible();
+      await expect(popup.getByText('Claim submitted. Verification pending.')).toBeVisible({ timeout: 60000 });
+      await popup.close();
+      popup = await context.newPage();
+      await popup.setViewportSize({ width: 360, height: 600 });
+      await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+      await popup.getByRole('link', { name: 'Activity', exact: true }).click();
+      await expect(popup.getByText('Page verification approved.')).toBeVisible({ timeout: 150000 });
       await popup.screenshot({ path: resolve('test-results/native-claims.png'), fullPage: true });
       await popup.getByRole('button', { name: 'Back', exact: true }).click();
     } finally {

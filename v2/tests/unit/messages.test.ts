@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import referralVector from '../fixtures/host-referral-v1.json';
 import { clientMessageSchema, DAPP_REQUESTS, requestSchemas, txParamsSchema } from '@/shared/messages';
 
 describe('message schemas', () => {
@@ -16,6 +17,18 @@ describe('message schemas', () => {
     expect(txParamsSchema.safeParse({ kind: 'send', to: 'x', amount: '1.5' }).success).toBe(false);
     expect(txParamsSchema.safeParse({ kind: 'send', to: 'x', amount: '15' }).success).toBe(true);
     expect(txParamsSchema.safeParse({ kind: 'nope' }).success).toBe(false);
+  });
+
+  it('accepts a one-like host envelope with a raw AccountId32 payer', () => {
+    const { envelope } = referralVector;
+    const { targetPage, genesisHash } = envelope.payload;
+    const payload = { ...envelope.payload, payer: `0x${'12'.repeat(32)}`, count: 1 };
+    const request = { url: targetPage, genesisHash, hostReferral: { ...envelope, payload } };
+    const schema = requestSchemas['dapp.reviewSharedLike'];
+    expect(schema.safeParse(request).success).toBe(true);
+    expect(schema.safeParse({
+      ...request, hostReferral: { ...envelope, payload: { ...payload, count: 2 } },
+    }).success).toBe(false);
   });
 
   it('trims and bounds account names', () => {

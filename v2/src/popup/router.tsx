@@ -1,3 +1,4 @@
+import { hostReferralSchema } from '@/shared/messages';
 import {
   createMemoryHistory,
   createRootRoute,
@@ -6,9 +7,10 @@ import {
   Navigate,
   Outlet,
   useMatches,
+  useLocation,
   useNavigate,
 } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { z } from 'zod';
 import type { VaultState, WalletStatus } from '@/shared/types';
 import { Spinner } from '@/ui/components';
@@ -17,12 +19,17 @@ import { useTheme } from '@/ui/theme';
 import { Accounts } from './screens/accounts';
 import { Activity, Like, Send, TxStatusScreen } from './screens/actions';
 import { Earnings } from './screens/earnings';
-import { Home } from './screens/home';
+import { BottomNav } from './navigation';
+import { Home, Wallet } from './screens/home';
 import { CreateFlow, ImportFlow, SetPassword, Start, Welcome } from './screens/onboarding';
 import { ChangePassword, ConnectedSites, NetworkSettings, Settings } from './screens/settings';
-import { Unlock, Upgrade } from './screens/unlock';
+import { Unlock, UnlockForm, Upgrade } from './screens/unlock';
+import { Screen } from './layout';
 import { useUi } from './store';
+import { readWorkspace, resumableScreen } from './session';
+import { SHARE_TOKEN_PATTERN } from '@/shared/share-link';
 
+const Comments = lazy(() => import('./screens/comments').then(module => ({ default: module.Comments })));
 const NativeClaim = lazy(() => import('./screens/claims').then(module => ({ default: module.NativeClaim })));
 
 /** Which vault states a route may be shown in. Every screen belongs to exactly one top-level state. */
@@ -47,7 +54,36 @@ function Root() {
   const upgradeDismissed = useUi((s) => s.upgradeDismissed);
   const matches = useMatches();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const workspace = useUi((s) => s.workspace);
+  const hydrateWorkspace = useUi((s) => s.hydrateWorkspace);
+  const updateWorkspace = useUi((s) => s.updateWorkspace);
+  const scope = status?.state === 'unlocked' && status.accounts.length
+    ? JSON.stringify([status.prefs.selectedAccount ?? status.accounts[0]?.id, status.prefs.networkId])
+    : null;
+  const workspaceReady = scope === null || workspace?.scope === scope;
+  const previousScope = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = previousScope.current; previousScope.current = scope;
+    if (previous && scope && previous !== scope) void navigate({ to: '/home', replace: true });
+  }, [scope, navigate]);
   useTheme(status?.prefs.theme);
+
+  useEffect(() => {
+    if (scope === null) {
+      hydrateWorkspace(null);
+      return;
+    }
+    let current = true;
+    void readWorkspace(scope).then((saved) => { if (current) hydrateWorkspace(saved); });
+    return () => { current = false; };
+  }, [scope, hydrateWorkspace]);
+
+  useEffect(() => {
+    if (!scope || workspace?.scope !== scope) return;
+    const screen = pathname.startsWith('/tx/') ? '/activity' : resumableScreen(pathname);
+    if (screen && screen !== workspace.screen) updateWorkspace({ screen, ...(screen === '/comments' ? {} : {commentPage:undefined}) });
+  }, [scope, workspace?.scope, workspace?.screen, pathname, updateWorkspace]);
 
   const gate = matches.at(-1)?.staticData.gate;
   const allowed = !status || !gate || gate.includes(status.state);
@@ -57,9 +93,9 @@ function Root() {
   }, [status, allowed, upgradeDismissed, navigate]);
 
   return (
-    <div className="h-[600px] w-[360px] overflow-hidden bg-bg font-sans text-fg">
-      {status && allowed ? (
-        <Outlet />
+    <div className="wallet-shell flex flex-col overflow-hidden bg-bg font-sans text-fg">
+      {status && allowed && workspaceReady ? (
+        <><div className="min-h-0 flex-1"><Outlet key={scope ?? status.state} /></div>{status.state === 'unlocked' && status.accounts.length > 0 && <BottomNav />}</>
       ) : (
         <div className="flex h-full items-center justify-center text-brand-text">
           <Spinner />
@@ -72,8 +108,10 @@ function Root() {
 function Index() {
   const { data: status } = useStatus();
   const upgradeDismissed = useUi((s) => s.upgradeDismissed);
+  const workspace = useUi((s) => s.workspace);
   if (!status) return null;
-  return <Navigate to={homeFor(status, upgradeDismissed)} replace />;
+  const home = homeFor(status, upgradeDismissed);
+  return <Navigate to={home === '/home' ? workspace?.screen ?? home : home} replace />;
 }
 
 const NONE: VaultState[] = ['none'];
@@ -105,10 +143,47 @@ const likeRoute = createRoute({
     count: z.number().int().min(1).optional(),
     ref: z.string().optional(),
     review: z.boolean().optional(),
+    genesisHash: z.string().regex(/^0x[0-9a-f]{64}$/).optional(),
+    personal: z.string().regex(SHARE_TOKEN_PATTERN).optional(),
+    host: hostReferralSchema.optional(),
+    reason: z.string().max(160).optional(),
+    source: z.string().url().optional(),
+    reviewId: z.string().uuid().optional(),
   }),
   staticData: { gate: UNLOCKED },
   component: function LikeRoute() {
     return <Like search={likeRoute.useSearch()} />;
+  },
+});
+
+const sharedLikeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/shared-like',
+  validateSearch: z.object({
+    url: z.string().optional(),
+    genesisHash: z.string().regex(/^0x[0-9a-f]{64}$/).optional(),
+    personal: z.string().regex(SHARE_TOKEN_PATTERN).optional(),
+    host: hostReferralSchema.optional(),
+    reason: z.string().max(160).optional(),
+    source: z.string().url().optional(),
+    reviewId: z.string().uuid().optional(),
+  }),
+  component: function SharedLikeRoute() {
+    const { url, personal, genesisHash, host, reason, reviewId, source } = sharedLikeRoute.useSearch();
+    const { data: status } = useStatus();
+    if (!url || !genesisHash) return <Screen title="Wika share link" back={false}>This share link is invalid.</Screen>;
+    if (status?.state === 'locked') {
+      return <Screen title="Unlock to review like" back={false}>
+        <p className="break-all text-sm text-muted">{url}</p>
+        <UnlockForm />
+      </Screen>;
+    }
+    if (status?.state === 'none' || !status?.accounts.length) {
+      return <Screen title="Review like" back={false}>
+        <p className="text-sm text-muted">Set up a Wika Wallet account, then click Like on the share page again.</p>
+      </Screen>;
+    }
+    return <Navigate to="/like" search={{ url, count: 1, personal, genesisHash, host, reason, reviewId, source, review: true }} replace />;
   },
 });
 
@@ -117,7 +192,7 @@ const claimRoute = createRoute({
   path: '/claim',
   validateSearch: z.object({ url: z.string().optional() }),
   staticData: { gate: UNLOCKED },
-  component: function ClaimRoute() { const { url } = claimRoute.useSearch(); return <Suspense fallback={<Spinner />}><NativeClaim initialUrl={url} /></Suspense>; },
+  component: function ClaimRoute() { const { url } = claimRoute.useSearch(); return <Suspense fallback={<Spinner />}><NativeClaim key={url} initialUrl={url} /></Suspense>; },
 });
 
 const txRoute = createRoute({
@@ -131,6 +206,12 @@ const txRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
+  route('/browse-comments', function BrowseComments() {
+    const {data:status}=useStatus();
+    if(status?.state==='locked')return <Screen title="Unlock to open comments" back={false}><UnlockForm /></Screen>;
+    if(status?.state==='none'||!status?.accounts.length)return <Screen title="Comments" back={false}>Set up an account in Wika Wallet to read and write comments.</Screen>;
+    return <Navigate to="/comments" replace />;
+  }),
   route('/', Index),
   route('/welcome', Welcome, NONE),
   passwordRoute,
@@ -140,7 +221,10 @@ const routeTree = rootRoute.addChildren([
   route('/unlock', Unlock, LOCKED),
   route('/upgrade', Upgrade, ['none', 'unlocked']),
   route('/home', Home, UNLOCKED),
+  route('/wallet', Wallet, UNLOCKED),
   likeRoute,
+  sharedLikeRoute,
+  route('/comments', () => <Suspense fallback={<Spinner />}><Comments /></Suspense>, UNLOCKED),
   route('/send', Send, UNLOCKED),
   claimRoute,
   txRoute,

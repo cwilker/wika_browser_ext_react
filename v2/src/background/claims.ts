@@ -1,9 +1,11 @@
+import type { Vec } from '@polkadot/types-codec';
+import type { EventRecord } from '@polkadot/types/interfaces';
 import { canonicalPageUrl,WikaClaimsClient, signingExpiry, type Signer } from '@wika/core';
-import { hexToU8a, u8aToHex } from '@polkadot/util';
+import { hexToU8a, stringToHex, u8aToHex } from '@polkadot/util';
 import { WalletError } from '@/shared/errors';
 import { encodeClaims, ownershipActionSchema } from '@/shared/claims';
 import { recordClaimOperation,claimActivity } from './claim-activity';
-import type { NativeClaimOperation } from '@/shared/claims';
+import type { ClaimVerificationStatus, NativeClaimOperation } from '@/shared/claims';
 import { chain } from './chain';
 import { getAccount } from './accounts';
 import { getPrefs } from './storage';
@@ -53,29 +55,18 @@ async function runNativeClaims(
     await recordClaimOperation({...op,status:result.state==='pending'?'unknown':result.state==='finalized'?'finalized':'unknown',recovery:{...op.recovery,nextBlock:result.nextBlock},...(result.receipt??{}),error:result.state==='failed'||result.state==='expired'?`Transaction ${result.state}`:op.error});
     return encodeClaims(result);
   }
-  let activeOperation:NativeClaimOperation|undefined;
-  const signer: Signer = {
-    signRaw: async ({ address, data }) => {
-      await checkContext();
-      if (!claims.isSameAccount(address, account.address)) throw new Error('Signing account changed');
-      const pair = await getPair(account.id);
-      await checkContext();
-      return { id: 1, signature: u8aToHex(pair.sign(hexToU8a(data))) };
-    },
-    signPayload: async (payload) => {
-      await checkContext();
-      if (!claims.isSameAccount(payload.address, account.address) || payload.genesisHash !== input.genesisHash)
-        throw new Error('Signing context changed');
-      if(activeOperation?.recovery){activeOperation.recovery={...activeOperation.recovery,nonce:BigInt(payload.nonce).toString(),method:payload.method,deathBlock:signingExpiry(payload.blockNumber,payload.era)};await recordClaimOperation(activeOperation);}
-      const pair = await getPair(account.id);
-      await checkContext();
-      const { signature } = api.registry
-        .createType('ExtrinsicPayload', payload, { version: payload.version })
-        .sign(pair);
-      return { id: 1, signature };
-    },
-  };
-  if (kind === 'proof') return encodeClaims(await claims.createProof(walletAccount, signer, input.url!));
+  if (kind === 'proof') {
+    const signer: Signer = {
+      signRaw: async ({ address, data }) => {
+        await checkContext();
+        if (!claims.isSameAccount(address, account.address)) throw new Error('Signing account changed');
+        const pair = await getPair(account.id);
+        await checkContext();
+        return { id: 1, signature: u8aToHex(pair.sign(hexToU8a(data))) };
+      },
+    };
+    return encodeClaims(await claims.createProof(walletAccount, signer, input.url!));
+  }
   const action = ownershipActionSchema.parse(JSON.parse(input.action!));
   if (kind === 'quote') return encodeClaims(await claims.quote(account.address, action));
   const actionUrl=canonicalPageUrl(action.kind==='claim'?action.proof.page:action.url);
@@ -90,18 +81,46 @@ async function runNativeClaims(
     accountId: account.id,
     address: account.address,
     genesisHash: claims.genesisHash,
-    url: action.kind === 'claim' ? action.proof.page : action.url,
+    url: actionUrl,
     action: action.kind,
     status: 'pending',
     createdAt: Date.now(),
   };
   operation.recovery={genesisHash:claims.genesisHash,payer:account.address,target:operation.url,nextBlock:String(await claims.getFinalizedHeight())};
-  activeOperation=operation;
+  const signer: Signer = {
+    signPayload: async (payload) => {
+      await checkContext();
+      if (!claims.isSameAccount(payload.address, account.address) || payload.genesisHash !== input.genesisHash)
+        throw new Error('Signing context changed');
+      if (operation.recovery) {
+        operation.recovery = {
+          ...operation.recovery,
+          nonce: BigInt(payload.nonce).toString(),
+          method: payload.method,
+          deathBlock: signingExpiry(payload.blockNumber, payload.era),
+        };
+        await recordClaimOperation(operation);
+      }
+      const pair = await getPair(account.id);
+      await checkContext();
+      const { signature } = api.registry
+        .createType('ExtrinsicPayload', payload, { version: payload.version })
+        .sign(pair);
+      return { id: 1, signature };
+    },
+  };
   await recordClaimOperation(operation);
+  let failedReceipt: { txHash: string; blockHash: string } | undefined;
   try {
     const receipt = await claims.submit(walletAccount, signer, action, {
       maxTotal: BigInt(input.maxTotal!),
       timeoutMs: 90000,
+      onStatus: status => {
+        if (status !== 'inBlock' && status !== 'retracted') return;
+        operation.inBlock = status === 'inBlock';
+        void recordClaimOperation(operation).catch(() => {});
+      },
+      onFinalizedFailure: receipt => { failedReceipt = receipt; },
       onBroadcast:async hash=>{operation.txHash=hash;if(operation.recovery)operation.recovery.txHash=hash;await recordClaimOperation(operation);},
     });
     await recordClaimOperation({ ...operation, ...receipt, status: 'finalized' });
@@ -109,8 +128,9 @@ async function runNativeClaims(
   } catch (error) {
     await recordClaimOperation({
       ...operation,
-      status: 'unknown',
-      error: `${(error as Error).message}. Check on-chain state before retrying.`,
+      ...failedReceipt,
+      status: failedReceipt ? 'failed' : 'unknown',
+      error: failedReceipt ? (error as Error).message : `${(error as Error).message}. Check on-chain state before retrying.`,
     });
     throw error;
   }
@@ -127,4 +147,39 @@ export async function nativeClaims(...args:Parameters<typeof runNativeClaims>):P
  if(activeNativeOperations.has(key))throw new WalletError('INVALID','A transaction is already being prepared for this page.');
  activeNativeOperations.add(key);
  try{return await runNativeClaims(...args);}finally{activeNativeOperations.delete(key);}
+}
+
+
+/** Read the outcome from the finalized tally block belonging to this exact claim. */
+export async function claimVerification(id: string): Promise<ClaimVerificationStatus> {
+  const operation = (await claimActivity()).find(entry => entry.id === id);
+  if (operation?.action !== 'claim' || operation.status !== 'finalized' || !operation.blockHash) return 'unavailable';
+  if (operation.verification) return operation.verification;
+  await chain.use((await getPrefs()).networkId);
+  const api = await chain.ready(12000);
+  if (api.genesisHash.toHex() !== operation.genesisHash) return 'unavailable';
+
+  const [atSubmission, finalizedHash] = await Promise.all([
+    api.at(operation.blockHash),
+    api.rpc.chain.getFinalizedHead(),
+  ]);
+  const round = await atSubmission.query.owners?.rounds?.(operation.url);
+  const revealEnd = (round?.toJSON() as { revealEnd?: number } | null)?.revealEnd;
+  if (typeof revealEnd !== 'number' || !Number.isSafeInteger(revealEnd)) return 'unavailable';
+
+  const tally = revealEnd + 1;
+  const finalized = await api.rpc.chain.getHeader(finalizedHash);
+  if (finalized.number.toNumber() < tally) return 'pending';
+
+  const atTally = await api.at(await api.rpc.chain.getBlockHash(tally));
+  const events = await atTally.query.system?.events?.() as Vec<EventRecord> | undefined;
+  const url = stringToHex(operation.url);
+  const finished = events?.find(({ event }) => event.section === 'owners'
+    && event.method === 'ClaimVerificationFinished' && event.data[0]?.toHex() === url);
+  const outcome = finished?.event.data[2]?.toString();
+  if (outcome === 'Approved' || outcome === 'InvalidProof' || outcome === 'Inconclusive' || outcome === 'Expired') {
+    await recordClaimOperation({ ...operation, verification: outcome });
+    return outcome;
+  }
+  return 'unavailable';
 }

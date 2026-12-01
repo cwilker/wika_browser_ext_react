@@ -19,6 +19,15 @@ export type Network = {
 // Substrate prefix (42), so that stays the default.
 export const NETWORKS: Network[] = [
   {
+    id: 'wika-pilot',
+    name: 'Wika Pilot Testnet',
+    kind: 'testnet',
+    endpoints: ['wss://rpc.wikapilot.com'],
+    ss58Prefix: 42,
+    decimals: 12,
+    symbol: 'WIKA',
+  },
+  {
     id: 'wika-testnet',
     name: 'Wika Testnet',
     kind: 'testnet',
@@ -39,7 +48,7 @@ export const NETWORKS: Network[] = [
   },
 ];
 
-export const DEFAULT_NETWORK_ID = 'wika-testnet';
+export const DEFAULT_NETWORK_ID = 'wika-pilot';
 export const WIKA_SS58_PREFIX = 42;
 
 export const CUSTOM_NETWORK_PREFIX = 'custom:';

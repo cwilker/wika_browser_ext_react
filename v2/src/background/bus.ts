@@ -3,6 +3,7 @@ type Events = {
   /** Vault state, accounts, prefs or legacy accounts changed. */
   status: void;
   activity: void;
+  claimActivity: void;
   approvals: void;
 };
 

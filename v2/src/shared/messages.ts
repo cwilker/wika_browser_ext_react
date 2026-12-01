@@ -1,3 +1,6 @@
+import { discussionCursor, discussionSort, rankingPeriod, websiteCommentSchema, nativeCommentSchema, commentQuoteSchema, passageQuoteSchema } from './discussion';
+import { stumbleStartSchema } from './stumble';
+import { SHARE_TOKEN_PATTERN } from './share-link';
 import { z } from 'zod';
 import type { SerializedError } from './errors';
 import { MAX_LIKES_PER_TX } from './types';
@@ -26,11 +29,49 @@ const accountName = z.string().trim().min(1, 'Name is required').max(32, 'At mos
 const planck = z.string().regex(/^\d+$/, 'Amount must be an integer planck string');
 const origin = z.string().min(1);
 
+const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
+export const purchaseOrderSchema=z.object({
+ version:z.literal(1),genesisHash:hash,payer:z.string().min(1).max(66),merchant:z.string().min(1).max(66),amount:z.string().regex(/^[1-9]\d{0,38}$/),expiresAt:z.number().int().positive().max(0xfffffffe),salt:hash,termsHash:hash,orderRef:hash,
+ terms:z.object({version:z.literal(1),origin:z.string().max(256),productId:z.string().min(1).max(128),title:z.string().min(1).max(180),resourceId:z.string().min(1).max(128),kind:z.enum(['permanent','timed','membership','credits','item']),durationSeconds:z.number().int().min(0).max(0xffffffff),quantity:z.number().int().positive().max(0xffffffff),policy:z.string().max(512),policyVersion:z.number().int().positive().max(0xffffffff),productVersion:z.number().int().positive().max(0xffffffff)})
+});
+
+const u64 = z.string().regex(/^\d{1,20}$/);
+export const hostReferralSchema = z.object({
+  payload: z.object({
+    domain: z.literal('0x57494b415f484f53545f524546455252414c'),
+    version: z.literal(1),
+    genesisHash: hash,
+    sourcePage: z.string().min(1).max(254),
+    sourcePeriod: u64,
+    authorizationId: u64,
+    targetPage: z.string().min(1).max(254),
+    payer: z.string().min(1).max(66),
+    count: z.literal(1),
+    requestId: hash,
+    issuedAt: u64,
+    expiresAt: u64,
+    termsVersion: z.union([z.literal(1), z.literal(2)]),
+    termsHash: hash,
+  }),
+  publicKey: hash,
+  signature: z.string().regex(/^0x[0-9a-f]{128}$/),
+});
+export const autoLikePolicySchema = z.object({
+  discovery: z.boolean(),
+  registered: z.boolean(),
+  perLike: z.string().regex(/^[1-9]\d{0,38}$/),
+  daily: z.string().regex(/^[1-9]\d{0,38}$/),
+}).refine(value => BigInt(value.perLike) <= BigInt(value.daily), 'The daily limit must cover the per-like limit');
+
 export const txParamsSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('like'),
     url: z.string().min(1),
     referrerUrl: z.string().optional(),
+    hostReferral: hostReferralSchema.optional(),
+    personalShareToken: z.string().regex(SHARE_TOKEN_PATTERN).optional(),
+    expectedGenesisHash: z.string().regex(/^0x[0-9a-f]{64}$/).optional(),
+    personalQuoteExpiry: z.string().regex(/^\d{1,20}$/).optional(),
     economicTerms:z.object({version:z.literal(2),hash:z.string().regex(/^0x[0-9a-f]{64}$/)}).optional(),
     count: z.number().int().min(1).max(MAX_LIKES_PER_TX),
   }),
@@ -42,7 +83,7 @@ const prefsPatch = z
   .object({
     selectedAccount: accountId,
     theme: z.enum(['light', 'dark', 'system']),
-    autoLockMinutes: z.number().int().min(1).max(24 * 60),
+    autoLockMinutes: z.number().int().min(0).max(24 * 60),
     networkId: z.string().min(1),
     customEndpoints: z.array(z.string()).max(20),
   })
@@ -100,12 +141,27 @@ export const requestSchemas = {
 
   'prefs.update': prefsPatch,
   'chain.retry': z.object({}),
+  'autoLike.status': z.object({}),
+  'autoLike.update': z.object({ accountId, genesisHash: hash, policy: autoLikePolicySchema.nullable() }),
 
   'tx.estimate': z.object({ accountId, params: txParamsSchema }),
+  'tx.restoreComments': z.object({}),
   'tx.submit': z.object({ accountId, params: txParamsSchema }),
   'tx.status': z.object({ id: z.string() }),
+  'discussion.get': z.object({ page: z.string().min(1).max(254), after: discussionCursor.optional(), sort:discussionSort.optional(), period:rankingPeriod.optional() }),
+  'discussion.quote': z.object({ action: nativeCommentSchema }),
+  'discussion.submit': z.object({ action: nativeCommentSchema, quote: commentQuoteSchema }),
+  'tags.get': z.object({ url: z.string().min(1).max(254) }),
+  'tags.quote': z.object({ accountId, url: z.string().min(1).max(254), genesisHash: hash, period: planck, revision: planck,
+    topics: z.array(z.number().int().min(1).max(6)).max(3).refine(value => new Set(value).size === value.length), contentLabel: z.number().int().min(0).max(2) }),
+  'tags.submit': z.object({ accountId, url: z.string().min(1).max(254), genesisHash: hash, period: planck, revision: planck,
+    topics: z.array(z.number().int().min(1).max(6)).max(3).refine(value => new Set(value).size === value.length), contentLabel: z.number().int().min(0).max(2), maxFee: planck }),
   'claims.activity': z.object({}),
+  'claims.verification': z.object({ id: z.string().uuid() }),
   'claims.network': z.object({}),
+  'referral.resolve': z.object({tabId:z.number().int().nonnegative(),url:z.string().min(1).max(254)}),
+  'referral.forget': z.object({token:z.string().regex(SHARE_TOKEN_PATTERN)}),
+  'share.create': z.object({ accountId, url: z.string().max(2048) }),
   'claims.recover':z.object({accountId,genesisHash:hex(66),url:z.string().min(1).max(254)}),
   'claims.page': z.object({ url: z.string().min(1).max(254) }),
   'claims.period': z.object({ url: z.string().min(1).max(254), period: planck }),
@@ -128,8 +184,25 @@ export const requestSchemas = {
 
   'dapp.enable': z.object({ appName: z.string().max(100) }),
   'dapp.accounts': z.object({}),
+  'dapp.reopenApproval': z.object({}),
+  'dapp.startStumble': stumbleStartSchema,
+  'dapp.discoveryLikes': z.object({ genesisHash: hash, urls: z.array(z.string().min(1).max(2048)).max(50) }),
+  'dapp.reviewSharedLike': z.union([
+    z.object({ token: z.string().regex(SHARE_TOKEN_PATTERN) }),
+    z.object({ url: z.string().min(1).max(2048), genesisHash: hash, hostReferral: hostReferralSchema.optional(), likeClick: z.boolean().optional(), reviewOnly: z.boolean().optional(), displayedPrice: z.string().regex(/^\d{1,39}$/).optional() }),
+  ]),
+  'dapp.purchase': z.object({order:purchaseOrderSchema}),
   'dapp.signPayload': z.object({ payload: signerPayloadJson }),
+  'dapp.submitPageTags': z.object({ payload: signerPayloadJson }),
+  'dapp.publishComment': z.object({action:websiteCommentSchema,genesisHash:hash}),
+  'dapp.submitComment': z.object({ payload: signerPayloadJson, preview:z.object({page:z.string().min(1).max(254),text:z.string().max(4096).optional(),type:z.enum(['question','critique','correction','extension','kudos']).nullish(),quote:passageQuoteSchema.optional()}).optional() }),
   'dapp.signRaw': z.object({ payload: signerPayloadRaw }),
+  'quote.jump': z.object({quote:passageQuoteSchema}),
+  'dapp.jumpToQuote': z.object({quote:passageQuoteSchema}),
+  'dapp.authorizeCommentUpload': z.object({quote:passageQuoteSchema.optional(),
+    address: short, genesisHash: hex(66), expiresAt: z.number().int().positive(),
+    text: z.string().min(1).max(4096), type: z.enum(['question', 'critique', 'correction', 'extension', 'kudos']).nullable().optional(), bodyHash: hex(66),
+  }),
 
   'debug.snapshot': z.object({}),
 } as const;
@@ -161,11 +234,24 @@ export interface ResponseMap {
   'account.revealSeed': { mnemonic: string };
   'prefs.update': Prefs;
   'chain.retry': null;
+  'autoLike.status': import('./types').AutoLikeSettings;
+  'autoLike.update': null;
   'tx.estimate': TxEstimate;
+  'tx.restoreComments': null;
   'tx.submit': ActivityEntry;
   'tx.status': ActivityEntry;
+  'discussion.get': import('./discussion').NativeDiscussion;
+  'discussion.quote': import('./discussion').CommentQuote;
+  'discussion.submit': { id: string; revision?: string };
+  'tags.get': import('./page-tags').PageTagState;
+  'tags.quote': { fee: string };
+  'tags.submit': { fee: string };
   'claims.activity': import('./claims').NativeClaimOperation[];
+  'claims.verification': import('./claims').ClaimVerificationStatus;
   'claims.network': string;
+  'referral.resolve': import('../background/referral-cache').PageReferral;
+  'referral.forget': void;
+  'share.create': string;
   'claims.recover':string;
   'claims.page': string;
   'claims.period': string;
@@ -180,16 +266,32 @@ export interface ResponseMap {
   'approval.resolve': null;
   'dapp.enable': { ok: true };
   'dapp.accounts': InjectedAccountJson[];
+  'dapp.reopenApproval': { pending: boolean; opened: boolean };
+  'dapp.startStumble': {ok:true;count:number};
+  'dapp.discoveryLikes': { status: 'connect' | 'account' | 'network' | 'ready'; liked: string[]; scope?: string; accountName?: string; address?: string; price?: string; decimals?: number; symbol?: string; requests?: { url: string; state: 'review' | 'pending' | 'unknown' | 'finalized' | 'failed'; error?:string }[]; actions?:import('@wika/shared/optimistic').OptimisticAction[] };
+  'dapp.reviewSharedLike': { ok: true; opened: boolean; submitted?: boolean };
+  'dapp.purchase': {orderRef:string;blockHash:string;txHash:string;eventIndex:number};
   'dapp.signPayload': { id: number; signature: string };
+  'dapp.submitPageTags': { id: number; signature: string; receipt: { id: string; revision?: string } };
+  'dapp.publishComment': {id:string;revision?:string};
+  'dapp.submitComment': { id: number; signature: string; receipt: { id: string; revision?: string } };
   'dapp.signRaw': { id: number; signature: string };
+  'quote.jump': {message:string};
+  'dapp.jumpToQuote': {message:string};
+  'dapp.authorizeCommentUpload': { id: number; signature: string };
   'debug.snapshot': DebugSnapshot;
 }
 
 /** The only requests a web page (via the content script) may make. */
-export const DAPP_REQUESTS = new Set<RequestType>(['dapp.enable', 'dapp.accounts', 'dapp.signPayload', 'dapp.signRaw']);
+export const DAPP_REQUESTS = new Set<RequestType>(['dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
 
 /** Requests whose payloads or responses carry secrets; never logged. */
 export const SECRET_REQUESTS = new Set<RequestType>([
+  'referral.resolve','referral.forget',
+  'share.create',
+  'discussion.quote',
+  'discussion.submit',
+  'dapp.publishComment',
   'vault.create',
   'vault.unlock',
   'vault.changePassword',
@@ -211,6 +313,7 @@ export const subscriptionSchemas = {
   requestPrice: z.object({}),
   urlInfo: z.object({ url: z.string().min(1), address: z.string().optional() }),
   activity: z.object({}),
+  claimActivity: z.object({}),
   approvals: z.object({}),
 } as const;
 
@@ -226,6 +329,7 @@ export interface TopicDataMap {
   requestPrice: string;
   urlInfo: UrlInfo;
   activity: ActivityEntry[];
+  claimActivity: import('./claims').NativeClaimOperation[];
   approvals: PendingApproval[];
 }
 

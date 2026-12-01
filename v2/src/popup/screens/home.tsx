@@ -1,8 +1,11 @@
+import { ActionStatus } from '@/ui/ActionStatus';
+import { discussionPageForTab } from '@/shared/discussion';
+import {usePageReferral} from '../referral';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { NETWORKS, getNetwork, CUSTOM_NETWORK_PREFIX } from '@/shared/networks';
-import { displayUrl, shareOf } from '@/shared/likes';
+import { displayUrl } from '@/shared/likes';
 import { shortAddress } from '@/shared/units';
 import type { AccountMeta, ConnectionInfo } from '@/shared/types';
 import { Button, Card, CopyButton, Identicon, Input, NetworkBadge, Notice, Spinner } from '@/ui/components';
@@ -10,7 +13,7 @@ import { cn } from '@/ui/cn';
 import { Icon, Logo } from '@/ui/icons';
 import { useConnection, useRequest, useSelectedAccount, useStatus, useTopic } from '@/ui/hooks';
 import { useFormat } from '../format';
-import { StakeSummary, useLikeCheck } from '../like';
+import { useLikeCheck } from '../like';
 import { useUi } from '../store';
 import { useActiveTabUrl } from '../tab';
 
@@ -127,7 +130,7 @@ export function BalanceStrip({ account }: { account: AccountMeta }) {
         <CopyButton text={account.address} className="-my-1 ml-auto px-1.5 text-white hover:bg-white/15 focus-visible:outline-white" />
       </div>
       <div className="flex items-baseline justify-between gap-3">
-        <p className="truncate text-xl font-bold tabular-nums" aria-live="polite">
+        <p className="break-all text-xl font-bold tabular-nums" aria-live="polite">
           {balance ? fmt.amount(balance.free, 4) : <Spinner className="h-5 w-5" />}
         </p>
         {balance && BigInt(balance.reserved) > 0n && (
@@ -142,8 +145,9 @@ export function BalanceStrip({ account }: { account: AccountMeta }) {
 function NoPage() {
   return (
     <Card className="flex flex-col gap-2">
-      <h2 className="text-base font-semibold">Nothing to like on this tab</h2>
-      <p className="text-sm text-muted">Browser pages such as settings and new tabs can't be liked. Open a website, or like any page by its address.</p>
+      <h2 className="text-base font-semibold">No page on this tab</h2>
+      <p className="text-sm text-muted">Browser pages such as settings and new tabs can't be liked. Open a website to like it or join its discussion.</p>
+      <Link to="/wallet" className="self-start py-2 text-sm font-semibold text-brand-text">Open Wallet</Link>
       <Link to="/like" className="self-start text-sm font-semibold text-brand-text hover:underline">
         Like a page by address
       </Link>
@@ -154,147 +158,74 @@ function NoPage() {
 function ThisPage({ account }: { account: AccountMeta }) {
   const navigate = useNavigate();
   const tab = useActiveTabUrl();
+  const page = tab.discussionPage === undefined ? discussionPageForTab(tab.raw, import.meta.env.WXT_DISCOVERY_URL) : tab.discussionPage;
   const fmt = useFormat();
-  const { likeDraft, setLikeDraft } = useUi();
-  const { info, error, terms, countError } = useLikeCheck(tab.url, account);
-  const [count, setCount] = useState(String(likeDraft.count));
-
-  if (tab.loading) return null;
-  if (!tab.url) return <NoPage />;
-
-  const n = Number.parseInt(count, 10);
-  const nError = countError(n);
+  const referral=usePageReferral(tab,page);
+  const { setLikeDraft } = useUi();
+  const { info, error, terms } = useLikeCheck(page, account);
+  const { data: activity } = useTopic('activity', {});
+  const { data: connection } = useConnection();
+  const share = useRequest('share.create');
+  const [link, setLink] = useState<{ page: string; address: string; url: string }>();
+  const [copiedLink, setCopiedLink] = useState<string>();
+  const shareLink = link?.page === page && link.address === account.address ? link.url : null;
+  const pending = activity?.find(entry => entry.accountId === account.id && entry.networkId === connection?.networkId && entry.params.kind === 'like' && entry.params.url === page && ['sending','pending','inBlock','unknown'].includes(entry.status));
+  const liked = !!pending || info?.mine || activity?.some(entry => entry.accountId === account.id && entry.networkId === connection?.networkId && entry.params.kind === 'like' && entry.params.url === page && entry.status === 'finalized');
+  if (tab.loading) return <p role="status">Reading this tab…</p>;
+  if (!page) return <NoPage />;
   const isOwner = info?.owner === account.address;
-  const [host, ...rest] = displayUrl(tab.url).split('/');
-  const path = rest.length ? `/${rest.join('/')}` : '';
-
-  return (
-    <Card className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="truncate text-base font-semibold" title={tab.url}>
-            {host}
-          </h2>
-          {path && (
-            <p className="truncate text-xs text-muted" title={tab.url}>
-              {path}
-            </p>
-          )}
-        </div>
-        <div className="shrink-0 text-right">
-          <p className="text-2xl font-bold leading-none tabular-nums">{info ? BigInt(info.likes).toLocaleString() : '–'}</p>
-          <p className="mt-0.5 text-xs text-muted">{info && BigInt(info.likes) === 1n ? 'like' : 'likes'}</p>
-        </div>
-      </div>
-
-      {error && <Notice tone="warn">{error.message}</Notice>}
-      {!info && !error && <Spinner className="h-4 w-4 text-muted" />}
-
-      {info && (
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="text-muted">Owner</span>
-          {info.owner ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Icon name="claim" className="h-3.5 w-3.5 text-ok" aria-label="verified" />
-              {isOwner ? 'You' : <span className="font-mono text-xs">{shortAddress(info.owner)}</span>}
-            </span>
-          ) : (
-            <span>
-              Unclaimed ·{' '}
-              <Link to="/claim" className="font-semibold text-brand-text hover:underline">
-                Claim it
-              </Link>
-            </span>
-          )}
-        </div>
-      )}
-
-      {info?.mine && terms ? (
-        <div className="flex flex-col gap-2 border-t border-line pt-3">
-          <p className="text-sm">
-            You liked this page{' '}
-            <span className="font-semibold">
-              {info.mine.count} time{info.mine.count === '1' ? '' : 's'}
-            </span>
-            .
-          </p>
-          <StakeSummary terms={terms} mine={info.mine} compact />
-          <Link to="/earnings" className="self-start text-xs font-semibold text-brand-text hover:underline">
-            All your earnings
-          </Link>
-        </div>
-      ) : (
-        info && (
-          <form
-            className="flex flex-col gap-2 border-t border-line pt-3"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (nError) return;
-              setLikeDraft({ ...likeDraft, count: n });
-              void navigate({
-                to: '/like',
-                search: { url: tab.url!, count: n, ref: undefined, review: true },
-              });
-            }}
-          >
-            <div className="flex items-end gap-2">
-              <div className="flex w-20 flex-col gap-1">
-                <label htmlFor="like-count" className="text-xs font-semibold text-muted">
-                  Likes
-                </label>
-                <Input
-                  id="like-count"
-                  inputMode="numeric"
-                  value={count}
-                  aria-invalid={!!nError}
-                  aria-describedby="like-cost"
-                  onChange={(e) => setCount(e.target.value.replace(/\D/g, ''))}
-                />
-              </div>
-              <p id="like-cost" className="flex-1 pb-2.5 text-xs text-muted">
-                {nError ? (
-                  <span className="text-danger">{nError}</span>
-                ) : terms ? (
-                  `${fmt.amount(shareOf(terms, n, 100))} + fee`
-                ) : (
-                  'Loading price…'
-                )}
-              </p>
-              <Button type="submit" disabled={!!nError || !terms}>
-                Like
-              </Button>
-            </div>
-
-          </form>
-        )
-      )}
-      <Link to="/like" search={{ url: '' }} className="self-start text-xs font-semibold text-brand-text hover:underline">
-        Like a different page by address
-      </Link>
-    </Card>
-  );
+  const [host] = displayUrl(page).split('/');
+  return <section className="flex flex-col gap-3" aria-labelledby="current-page-heading">
+    <div>
+      <p className="mb-1 text-xs font-semibold text-muted">THIS PAGE</p>
+      <h1 id="current-page-heading" className="break-words text-xl font-semibold leading-snug">{tab.url === page && tab.title?.trim() || displayUrl(page)}</h1>
+      <details className="mt-1 text-xs text-muted"><summary className="py-2">{host} · Inspect address</summary><p className="break-all py-2">{page}</p></details>
+    </div>
+    <div className="grid grid-cols-2 gap-2">
+      {liked ? <span role="status" className="liked-state flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold">✓ Liked {pending ? <ActionStatus state={pending.status === 'unknown' ? 'unknown' : 'pending'}/> : <ActionStatus state="finalized"/>}</span> :
+        <Button disabled={!terms || !!pending || referral.pending} onClick={() => {
+          setLikeDraft({ count: 1, referrerUrl: '' });
+          void navigate({ to: '/like', search: { url: page, count: 1, review: true, personal: referral.token } });
+        }}>{referral.pending ? 'Checking referral…' : terms ? `Like · ${fmt.amount(terms.price, fmt.decimals)}` : 'Loading price…'}</Button>}
+      <Link to="/comments" className="flex min-h-11 items-center justify-center rounded-xl border border-line bg-surface px-3 text-sm font-semibold text-brand-text">Comments</Link>
+    </div>
+    {!liked && <p className="text-xs text-muted">Network fee extra · review the total before approval.</p>}
+    {pending && <Link to="/tx/$id" params={{ id: pending.id }} className="text-sm text-brand-text underline">View in Activity</Link>}
+    {activity?.find(e => e.accountId === account.id && e.networkId === connection?.networkId && e.params.kind === 'like' && e.params.url === page)?.status === 'failed' && <Notice tone="danger"><ActionStatus state="failed"/> Like failed. Your like was rolled back; check Activity.</Notice>}
+    {error && <Notice tone="warn">{error.message}</Notice>}
+    <div className="flex items-center justify-between border-b border-line pb-3">
+      <p className="text-xs text-muted">{info ? BigInt(info.likes).toLocaleString() : '–'} community likes</p>
+      <Button variant="ghost" disabled={share.isPending} onClick={() => {
+        void share.mutateAsync({ accountId: account.id, url: tab.url === page ? tab.raw ?? page : page }).then(url => setLink({ page, address: account.address, url })).catch(() => {});
+      }}>Share</Button>
+    </div>
+    {share.error && <p role="alert" className="text-sm">{share.error.message}</p>}
+    {shareLink && <div className="flex flex-col gap-2">
+      <label className="text-xs text-muted">Your referral link<Input readOnly value={shareLink} onFocus={event => event.target.select()} /></label>
+      <Button variant="secondary" onClick={() => void navigator.clipboard.writeText(shareLink).then(() => setCopiedLink(shareLink)).catch(() => {})}>{copiedLink === shareLink ? 'Link copied' : 'Copy link'}</Button>
+      {copiedLink === shareLink && <p role="status" className="text-xs">Referral link copied.</p>}
+    </div>}
+    {info && <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="text-muted">{isOwner ? 'Owned by you' : info.owner ? 'Claimed page' : 'Unclaimed'}</span>
+      {(!info.owner || isOwner) && <Link to="/claim" search={{ url: page }} className="py-2 font-semibold text-brand-text">{isOwner ? 'Manage claim & tags' : 'Claim this page'}</Link>}
+    </div>}
+    <Link to="/like" search={{ url: '' }} className="py-2 text-sm text-brand-text">Like a page by address</Link>
+  </section>;
 }
 
-export function BottomNav() {
-  const items = [
-    { to: '/earnings', label: 'Earnings' },
-    { to: '/send', label: 'Send' },
-    { to: '/claim', label: 'Claim' },
-    { to: '/activity', label: 'Activity' },
-  ] as const;
-  return (
-    <nav className="grid grid-cols-4 border-t border-line bg-surface text-xs font-medium" aria-label="Actions">
-      {items.map((item) => (
-        <Link
-          key={item.to}
-          to={item.to}
-          className="py-3 text-center text-muted hover:bg-bg hover:text-brand-text focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-text"
-        >
-          {item.label}
-        </Link>
-      ))}
-    </nav>
-  );
+export function Wallet() {
+  const account = useSelectedAccount();
+  if (!account) return null;
+  return <div className="flex h-full flex-col"><HomeHeader /><main className="flex flex-1 flex-col gap-4 overflow-y-auto p-3">
+    <h1 className="text-xl font-semibold">Wallet</h1><BalanceStrip account={account} />
+    <Link to="/send" className="brand-gradient rounded-xl px-4 py-3 text-center text-sm font-semibold text-white">Send WIKA</Link>
+    <div className="flex flex-col divide-y divide-line">
+      <Link to="/earnings" className="py-4 text-sm font-semibold">Earnings and withdrawals →</Link>
+      <Link to="/claim" className="py-4 text-sm font-semibold">Page claims and pending claims →</Link>
+      <Link to="/like" search={{ url: '' }} className="py-4 text-sm font-semibold">Like a page by address →</Link>
+      <Link to="/settings" className="py-4 text-sm font-semibold">Settings and lock →</Link>
+    </div>
+  </main></div>;
 }
 
 export function Home() {
@@ -315,9 +246,9 @@ export function Home() {
           </Notice>
         )}
         <ThisPage account={account} />
-        <BalanceStrip account={account} />
+
       </main>
-      <BottomNav />
+
     </div>
   );
 }

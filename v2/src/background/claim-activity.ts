@@ -5,10 +5,11 @@ export async function claimActivity(): Promise<NativeClaimOperation[]> {
   return (await getLocal('claimOperations')) ?? [];
 }
 export function recordClaimOperation(entry: NativeClaimOperation): Promise<void> {
+  const snapshot = structuredClone(entry);
   const work = queue.then(async () => {
     const entries = await claimActivity();
     await setLocal({
-      claimOperations: [entry, ...entries.filter((item) => item.id !== entry.id)]
+      claimOperations: [snapshot, ...entries.filter((item) => item.id !== snapshot.id)]
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 200),
     });

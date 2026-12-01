@@ -17,12 +17,16 @@ export type LegacyRecord = {
 
 export type LocalSchema = {
   schemaVersion: number;
+  personalReferrals: Record<string, import('./referral-cache').SavedReferral>;
+  discoveryContentPreferences: Record<string, import('@/shared/feed-preferences').FeedPreferences>;
   /** The only secret-bearing record. */
   vault: Vault;
   accounts: AccountMeta[];
   prefs: Prefs;
   sites: Record<string, SiteGrant>;
   activity: ActivityEntry[];
+  autoLikePolicies: Record<string, import('@/shared/types').AutoLikePolicy>;
+  autoLikeLedger: import('./auto-like').AutoLikeReservation[];
   claimOperations: import('@/shared/claims').NativeClaimOperation[];
   /** Pre-2.0 accounts awaiting the upgrade screen, keyed by their old slot ("a1"). */
   legacyAccounts: Record<string, LegacyRecord>;
@@ -31,6 +35,15 @@ export type LocalSchema = {
 };
 
 export type SessionSchema = {
+  [key: `referralNavigation:${number}`]: import('./referral-cache').ReferralPending;
+  selectionComments: import('./selection-comments').SelectionRequest[];
+  [key: `stumble:${number}`]: import('@/shared/stumble').StumbleSession;
+  [key: `commentPopup:${number}`]: { tabUrl: string; expiresAt: number };
+  popupWorkspace: import('../popup/session').PopupWorkspace;
+  popupClosedAt: number;
+  [key: `popupWorkspace:${string}`]: import('../popup/session').PopupWorkspace;
+  [key: `toolbarApproval:${number}`]: { id: string; tabUrl: string; expiresAt: number };
+  [key: `sharedLikeReview:${number}`]: { tabUrl: string; search: string; expiresAt: number; scope?: string };
   /** Base64 AES key derived from the password; memory-only, cleared on browser exit. */
   vaultKey: string;
   unlockFailures: { count: number; until: number };
@@ -72,8 +85,21 @@ export async function setSession(values: Partial<SessionSchema>): Promise<void> 
   await browser.storage.session.set(values);
 }
 
+export function setSessionValue<K extends keyof SessionSchema>(key: K, value: SessionSchema[K]): Promise<void> {
+  return browser.storage.session.set({ [key]: value });
+}
+
 export async function removeSession(keys: (keyof SessionSchema)[]): Promise<void> {
-  await browser.storage.session.remove(keys);
+  await browser.storage.session.remove<SessionSchema>(keys);
+}
+
+/** Forget must also stop an unopened share review from restoring the old token. */
+export async function removePersonalReferralReviews(token:string):Promise<void> {
+  const values=await browser.storage.session.get(null);
+  const keys=Object.entries(values).filter(([key,value])=>key.startsWith('sharedLikeReview:')&&value&&
+    typeof value==='object'&&'search' in value&&typeof value.search==='string'&&
+    new URLSearchParams(value.search).get('personal')?.toLowerCase()===token.toLowerCase()).map(([key])=>key);
+  if(keys.length)await browser.storage.session.remove(keys);
 }
 
 export async function restrictSessionAccess(): Promise<void> {

@@ -38,9 +38,13 @@ export interface NativeClaimOperation {
   genesisHash: string;
   url: string;
   action: OwnershipAction['kind'];
-  status: 'pending' | 'finalized' | 'unknown';
+  status: 'pending' | 'finalized' | 'failed' | 'unknown';
+  inBlock?: boolean;
+  verification?: Exclude<ClaimVerificationStatus, 'pending' | 'unavailable'>;
   createdAt: number;
   txHash?: string;
   blockHash?: string;
   error?: string;
 }
+
+export type ClaimVerificationStatus = 'pending' | 'Approved' | 'InvalidProof' | 'Inconclusive' | 'Expired' | 'unavailable';

@@ -1,4 +1,6 @@
+import { NativePageTags } from '../page-tags';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { WikaClaim } from '@wika/react';
 import type { OwnershipPeriodInfo, OwnershipQuote, WikaClaimsApi, WalletAdapter, NetworkInfo } from '@wika/core';
 import { decodeClaims } from '@/shared/claims';
@@ -10,13 +12,17 @@ import { useActiveTabUrl } from '../tab';
 import { useFormat } from '../format';
 import { Screen } from '../layout';
 import { nativeClaimAdapter } from '../claims-client';
+import { ClaimTransaction, useClaimTransactions } from '../claim-transactions';
 import '@wika/react/styles.css';
+
+import { useUi } from '../store';
 
 export function NativeClaim({ initialUrl }: { initialUrl?: string }) {
   const account = useSelectedAccount();
   const { data: connection } = useConnection();
   const tab = useActiveTabUrl();
-  const [input, setInput] = useState<string | null>(initialUrl ?? null);
+  const { workspace, updateWorkspace } = useUi();
+  const [input, setInput] = useState<string | null>(initialUrl ?? workspace?.claimUrl ?? null);
   const [network, setNetwork] = useState<NetworkInfo | null>(null);
   const [error, setError] = useState('');
   const url = normalizeUrl(input ?? tab.url ?? '');
@@ -36,6 +42,9 @@ export function NativeClaim({ initialUrl }: { initialUrl?: string }) {
       live = false;
     };
   }, [connection?.networkId, connection?.endpoint]);
+  const { rows } = useClaimTransactions(account?.id, network?.genesisHash);
+  const knownPages = [...new Set(rows?.filter(entry => entry.action === 'claim').map(entry => entry.url) ?? [])];
+  const latestClaim = rows?.find(entry => entry.url === url && entry.action === 'claim');
   const adapter = useMemo(
     () => (account && network ? nativeClaimAdapter(account, network.genesisHash) : null),
     [account, network],
@@ -43,19 +52,31 @@ export function NativeClaim({ initialUrl }: { initialUrl?: string }) {
   return (
     <Screen title="Page claims & rewards">
       <Field label="Page address" htmlFor="claim-url">
-        <Input id="claim-url" value={input ?? tab.url ?? ''} onChange={(e) => setInput(e.target.value)} />
+        <Input id="claim-url" value={input ?? tab.url ?? ''} onChange={(e) => {
+          setInput(e.target.value);
+          updateWorkspace({ claimUrl: e.target.value.slice(0, 2048) });
+        }} />
       </Field>
       {error && <Notice tone="danger">{error}</Notice>}
       {!url && <p>Enter the final public HTTPS page address.</p>}
+      {knownPages.length > 0 && <details><summary className="py-2 text-sm font-semibold">Your recent page claims</summary>
+        <ul className="divide-y divide-line">{knownPages.map(page => <li key={page}><Button variant="ghost" className="w-full justify-start break-all text-left" onClick={() => { setInput(page); updateWorkspace({ claimUrl: page }); }}>{page}</Button></li>)}</ul>
+      </details>}
+      {latestClaim && (
+        <>
+          <ClaimTransaction entry={latestClaim} />
+          <Link to="/activity" className="text-sm font-semibold text-brand-text">View transaction activity</Link>
+        </>
+      )}
       {url && adapter && account && (
         <div key={`${account.id}:${network!.genesisHash}:${url}`} className="native-claims">
           <WikaClaim client={adapter.claims} wallet={adapter.wallet} url={url} appName="Wika Wallet" />
+          <NativePageTags url={url} account={account} />
           <HistoricalRewards client={adapter.claims} wallet={adapter.wallet} address={account.address} url={url} />
         </div>
       )}
       <p className="text-xs text-muted">
-        These controls use the selected wallet. Keep the accepted tag published. Closing the popup stops its notices;
-        check on-chain status before retrying a transaction whose result is unknown.
+        Keep the signed tag published. You can close the popup and check the claim again in Activity.
       </p>
     </Screen>
   );

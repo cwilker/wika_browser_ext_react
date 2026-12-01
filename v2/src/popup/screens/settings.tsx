@@ -12,6 +12,7 @@ import { cn } from '@/ui/cn';
 import { useConnection, useRequest, useStatus } from '@/ui/hooks';
 import { PasswordStrength } from '@/ui/PasswordStrength';
 import { Screen } from '../layout';
+import { AutoLikeSettingsCard } from './auto-like';
 
 const selectClass =
   'rounded-lg border border-line bg-surface px-2 py-1.5 text-sm focus:border-brand-text focus:outline-none focus:ring-1 focus:ring-brand-text';
@@ -40,7 +41,7 @@ function NavRow({ to, label, detail }: { to: '/settings/network' | '/settings/si
   );
 }
 
-const AUTO_LOCK = [1, 5, 15, 30, 60, 240];
+const AUTO_LOCK = [1, 5, 15, 30, 60, 240, 0];
 
 /** One style for every removal in settings: a quiet ghost button, then a confirmation. */
 function RemoveButton({ label, title, body, onConfirm }: { label: string; title: string; body: string; onConfirm: () => Promise<unknown> }) {
@@ -111,15 +112,19 @@ export function Settings() {
           >
             {AUTO_LOCK.map((m) => (
               <option key={m} value={m}>
-                {m < 60 ? `${m} min` : `${m / 60} h`}
+                {m === 0 ? 'When browser closes' : m < 60 ? `${m} min` : `${m / 60} h`}
               </option>
             ))}
           </select>
         </Row>
+        {prefs.autoLockMinutes === 0 && <p className="px-3 py-2 text-xs text-muted">
+          Wika stays unlocked while the browser is open. Use Lock wallet when someone else can access this browser.
+        </p>}
         <NavRow to="/settings/network" label="Network" detail={connection?.networkName} />
         <NavRow to="/settings/sites" label="Connected sites" />
         <NavRow to="/settings/password" label="Change password" />
       </Card>
+      <AutoLikeSettingsCard />
       <Button
         variant="secondary"
         busy={lock.isPending}

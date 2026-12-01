@@ -100,7 +100,7 @@ export function WhereItGoes({
             <Recipient who={shortAddress(owner)} />
           )}
         </SplitRow>
-        {terms.model===1?<SplitRow label="Target-owner referral fallback" pct={terms.shareReferrer} amount={amount(terms.shareReferrer)}>Direct payments add this to target-owner entitlement; unclaimed rewards are held in funded page escrow.</SplitRow>:<SplitRow label="Referrer" pct={terms.shareReferrer} amount={amount(terms.shareReferrer)}>
+        {(terms.model === 1 || terms.model === 2) ? <SplitRow label="Target-owner referral fallback" pct={terms.shareReferrer} amount={amount(terms.shareReferrer)}>Direct payments add this to target-owner entitlement; unclaimed rewards are held in funded page escrow.</SplitRow>:<SplitRow label="Referrer" pct={terms.shareReferrer} amount={amount(terms.shareReferrer)}>
           {!referrerUrl ? (
             <Recipient who="No referring page" note="goes to the owners' pot" />
           ) : !referrer ? (
@@ -114,7 +114,7 @@ export function WhereItGoes({
           )}
         </SplitRow>
         }
-        <SplitRow label="Earlier likers" pct={terms.sharePreviousLikers} amount={amount(terms.sharePreviousLikers)}>
+        {terms.model !== 2 && <SplitRow label="Earlier likers" pct={terms.sharePreviousLikers} amount={amount(terms.sharePreviousLikers)}>
           {!info ? (
             <Spinner className="h-3 w-3 text-muted" />
           ) : BigInt(info.likes) === 0n ? (
@@ -122,9 +122,9 @@ export function WhereItGoes({
           ) : (
             <Recipient who={`${likesLabel(info.likes)} ahead of you`} note="front of the queue first" />
           )}
-        </SplitRow>
+        </SplitRow>}
         {pot > 0 && (
-          <SplitRow label="Likes pot" pct={pot} amount={amount(pot)}>
+          <SplitRow label={terms.model === 2 ? "Protocol" : "Likes pot"} pct={pot} amount={amount(pot)}>
             <Recipient who="Kept by the network" />
           </SplitRow>
         )}
@@ -136,6 +136,7 @@ export function WhereItGoes({
 /** What a like of `count` can earn back; never presented as certain. */
 export function PaysBack({ terms, count, className }: { terms: LikeTerms; count: number; className?: string }) {
   const fmt = useFormat();
+  if (terms.model === 2) return null;
   return (
     <p className={cn('text-xs leading-relaxed text-muted', className)}>
       <span className="font-semibold text-fg">Up to {fmt.amount(maxRepayment(terms, count), 6)} back</span> from people who like
@@ -148,6 +149,7 @@ export function PaysBack({ terms, count, className }: { terms: LikeTerms; count:
 /** The account's place in a page's queue and how much of its repayment has arrived. */
 export function StakeSummary({ terms, mine, compact }: { terms: LikeTerms; mine: NonNullable<UrlInfo['mine']>; compact?: boolean }) {
   const fmt = useFormat();
+  if (terms.model === 2) return null;
   const stake = stakeOf(terms, mine);
   const done = stake.owedLikes === 0n;
   const pct = stake.max > 0n ? Number((stake.repaid * 100n) / stake.max) : 0;

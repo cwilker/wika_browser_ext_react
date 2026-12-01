@@ -1,3 +1,4 @@
+import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { vi } from 'vitest';
 
 export const PASSWORD = 'correct horse battery';
@@ -14,8 +15,14 @@ export async function loadBackground() {
   const storage = await import('@/background/storage');
   const call = <T = unknown>(type: string, payload: unknown = {}) =>
     router.dispatch(type, payload, { trusted: true }) as Promise<T>;
-  const page = <T = unknown>(origin: string, type: string, payload: unknown = {}) =>
-    router.dispatch(type, payload, { trusted: false, origin }) as Promise<T>;
+  const page = async <T = unknown>(origin: string, type: string, payload: unknown = {},
+    context?: { tabId: number; frameId: number; url: string }) => {
+    if (!context && ['dapp.enable', 'dapp.signPayload', 'dapp.signRaw'].includes(type)) {
+      const tab = await fakeBrowser.tabs.create({ url: origin + '/', active: true });
+      context = { tabId: tab.id!, frameId: 0, url: tab.url! };
+    }
+    return router.dispatch(type, payload, { trusted: false, origin, ...context }) as Promise<T>;
+  };
   return { vault, router, autolock, sites, migration, storage, call, page };
 }
 

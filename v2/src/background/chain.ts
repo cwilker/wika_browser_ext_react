@@ -385,9 +385,16 @@ class Chain {
           read('sharePreviousLikers', d.sharePreviousLikers),
           read('numRoundsToRewardLikers', d.rounds),
         ]);
-        return wikaQuery(api).likes.likePrice((v) =>
+        const cutoff = api.query.likes?.supporterRewardsRetiredAt;
+        if (!cutoff) return wikaQuery(api).likes.likePrice((v) =>
           emit({ price: str(v), shareAuthor, shareReferrer, sharePreviousLikers, rounds } satisfies LikeTerms),
         ) as unknown as Promise<Unsub>;
+        return api.queryMulti([api.query.likes!.likePrice!, cutoff], ([price, retiredAt]) => {
+          const retired = (retiredAt as unknown as { isSome: boolean }).isSome;
+          emit(retired
+            ? { price: str(price), shareAuthor: 90, shareReferrer: 9, sharePreviousLikers: 0, rounds: 0, model: 2 }
+            : { price: str(price), shareAuthor, shareReferrer, sharePreviousLikers, rounds });
+        });
       },
       listener,
     );
@@ -426,7 +433,7 @@ class Chain {
 
         let latest = 0;
         let last = '';
-        return api.rpc.chain.subscribeNewHeads(async (header) => {
+        return api.rpc.chain.subscribeFinalizedHeads(async (header) => {
           const run = ++latest;
           try {
             const at = header.hash.toHex();

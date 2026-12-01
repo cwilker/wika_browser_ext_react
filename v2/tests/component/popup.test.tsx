@@ -161,3 +161,34 @@ describe('native safe page claims', () => {
     expect(submissions).toBe(1);
   });
 });
+
+it('shows live transaction and claim status in Activity', async () => {
+  const { encodeClaims } = await import('@/shared/claims');
+  const status = baseStatus();
+  const account = status.accounts[0]!;
+  const genesisHash = '0x' + 'ab'.repeat(32);
+  const entry = {
+    id: 'claim-test', accountId: account.id, address: account.address, genesisHash,
+    url: 'https://example.com/author', action: 'claim', status: 'pending', inBlock: true,
+  };
+  fake.push('status', status);
+  fake.push('connection', { state: 'connected', networkId: 'dev', networkName: 'Dev', decimals: 12, symbol: 'WIKA', ss58Prefix: 42 });
+  const payment = {
+    id: 'payment-test', accountId: account.id, address: account.address,
+    networkId: 'dev', endpoint: 'ws://localhost', params: { kind: 'send', to: account.address, amount: '1000000000000' },
+    status: 'inBlock', createdAt: 0, updatedAt: 0,
+  };
+  fake.push('activity', [payment]);
+  fake.push('claimActivity', [entry, { ...entry, id: 'other', accountId: 'another-wallet' }]);
+  fake.on('claims.network', () => encodeClaims({ genesisHash }));
+  fake.on('claims.verification', () => 'pending');
+  renderPopup('/activity');
+  expect(await screen.findByText('Claim submitted. Awaiting confirmation.')).toBeVisible();
+  expect(screen.getByText('Pending')).toBeVisible();
+  act(() => fake.push('activity', [{ ...payment, status: 'finalized' }]));
+  expect(await screen.findByText('Confirmed')).toBeVisible();
+  act(() => fake.push('claimActivity', [{ ...entry, status: 'finalized', blockHash: '0xblock' }]));
+  expect(await screen.findByText('Claim submitted. Verification pending.')).toBeVisible();
+  act(() => fake.push('claimActivity', [{ ...entry, status: 'finalized', blockHash: '0xblock', verification: 'Approved' }]));
+  expect(await screen.findByText('Page verification approved.')).toBeVisible();
+});

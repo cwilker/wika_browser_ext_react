@@ -1,10 +1,12 @@
+import {registerReferralCache} from '@/background/referral-cache';
+import { registerSelectionComments } from '@/background/selection-comments';
+import { reconcileAutoLikes, registerAutoLikeReconciliation } from '@/background/auto-like';
 import { reconcileClaimOperations } from "@/background/claim-activity";
 import { registerAutoLock } from '@/background/autolock';
 import { bus } from '@/background/bus';
 import { ensureCrypto } from '@/background/keyring';
 import { runStartupMigrations } from '@/background/migration';
 import { ensureChain, gateOnStartup, registerRouter } from '@/background/router';
-import { registerApprovalWindowCleanup } from '@/background/sites';
 import { getActivity, onLocalChanged, restrictSessionAccess } from '@/background/storage';
 import { reconcile } from '@/background/tx';
 
@@ -13,9 +15,12 @@ export default defineBackground({
   main() {
     // Listeners must be registered synchronously so a wake-up event is not missed.
     registerRouter();
+    registerReferralCache();
+    registerSelectionComments();
     registerAutoLock();
-    registerApprovalWindowCleanup();
+    registerAutoLikeReconciliation();
     onLocalChanged((keys) => {
+      if (keys.includes('claimOperations')) bus.emit('claimActivity');
       if (keys.some((k) => ['vault', 'accounts', 'prefs', 'legacyAccounts'].includes(k))) bus.emit('status');
     });
 
@@ -28,6 +33,7 @@ export default defineBackground({
     // Requests wait for migrations so they never see the legacy schema.
     gateOnStartup(startup);
 
+    void startup.then(reconcileAutoLikes).catch(() => {});
     void startup.then(async () => {
       const inFlight = (await getActivity()).some((e) => ['pending', 'sending', 'inBlock'].includes(e.status));
       if (inFlight) {

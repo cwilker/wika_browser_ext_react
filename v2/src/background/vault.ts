@@ -86,6 +86,12 @@ export async function sealNewVault(password: string, plain: VaultPlain): Promise
 
 let plain: VaultPlain | null = null;
 let key: Uint8Array | null = null;
+let sessionRestoreAllowed = true;
+let lockRevision = 0;
+
+export function getLockRevision(): number {
+  return lockRevision;
+}
 
 const BACKOFF_CAP_MS = 60_000;
 
@@ -125,6 +131,7 @@ async function tryKey(password: string): Promise<{ vault: Vault; key: Uint8Array
 function setUnlocked(nextKey: Uint8Array, nextPlain: VaultPlain): void {
   key = nextKey;
   plain = nextPlain;
+  sessionRestoreAllowed = true;
 }
 
 export async function getVaultState(): Promise<VaultState> {
@@ -136,14 +143,18 @@ export async function getVaultState(): Promise<VaultState> {
 /** After a worker restart, reopen the vault with the key kept in storage.session. */
 export async function restoreFromSession(): Promise<boolean> {
   if (plain) return true;
+  if (!sessionRestoreAllowed) return false;
+  const revision = lockRevision;
   const [vault, sessionKey] = await Promise.all([getLocal('vault'), getSession('vaultKey')]);
   if (!vault || !sessionKey) return false;
   try {
     const raw = base64Decode(sessionKey);
-    setUnlocked(raw, await decryptVault(vault, raw));
+    const restored = await decryptVault(vault, raw);
+    if (revision !== lockRevision || !sessionRestoreAllowed) return false;
+    setUnlocked(raw, restored);
     return true;
   } catch {
-    await removeSession(['vaultKey']);
+    if (revision === lockRevision) await removeSession(['vaultKey']);
     return false;
   }
 }
@@ -170,8 +181,7 @@ export async function verifyPassword(password: string): Promise<void> {
 }
 
 export async function lock(): Promise<void> {
-  plain = null;
-  key = null;
+  clearMemory();
   await removeSession(['vaultKey']);
   bus.emit('status');
 }
@@ -184,11 +194,12 @@ export async function requireUnlocked(): Promise<VaultPlain> {
 /** Apply a change to the plaintext and persist the re-encrypted vault. */
 export async function updateVault(change: (draft: VaultPlain) => VaultPlain): Promise<VaultPlain> {
   const current = await requireUnlocked();
+  const revision = lockRevision;
   const vault = await getLocal('vault');
   if (!vault || !key) throw new WalletError('LOCKED', 'Wallet is locked');
   const next = change(structuredClone(current));
   await setLocal({ vault: await encryptVault(next, key, vault.kdf) });
-  plain = next;
+  if (revision === lockRevision) plain = next;
   return next;
 }
 
@@ -202,6 +213,8 @@ export async function changePassword(oldPassword: string, newPassword: string): 
 
 /** Drop in-memory state; used when the whole wallet is reset. */
 export function clearMemory(): void {
+  lockRevision++;
+  sessionRestoreAllowed = false;
   plain = null;
   key = null;
 }

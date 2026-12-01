@@ -64,7 +64,7 @@ class FakeApi extends Emitter {
   };
   rpc = {
     chain: {
-      subscribeNewHeads: vi.fn(async (cb: (h: unknown) => void) => {
+      subscribeFinalizedHeads: vi.fn(async (cb: (h: unknown) => void) => {
         cb({ hash: { toHex: () => '0xhead' } });
         return vi.fn();
       }),

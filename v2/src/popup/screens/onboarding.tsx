@@ -18,12 +18,7 @@ const HOW_IT_WORKS: { icon: IconName; title: string; body: string }[] = [
   {
     icon: 'split',
     title: 'It is split, in the open',
-    body: "Between the page's owner, the page that sent you there, and the people who liked it before you.",
-  },
-  {
-    icon: 'repay',
-    title: 'Later likes pay you back',
-    body: 'People who like the page after you repay you, front of the queue first. Not guaranteed, so like early and well.',
+    body: "Each network publishes its payout rules. Likes can support the page owner, reward a referrer, and fund the protocol.",
   },
 ];
 

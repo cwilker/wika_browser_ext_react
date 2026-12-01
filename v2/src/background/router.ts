@@ -1,5 +1,20 @@
+import {normalizeUrl} from '@/shared/url';
+import {cachedReferral,pageReferral,forgetReferral} from './referral-cache';
+import {PREFERENCE_SYNC} from '@/shared/feed-preferences';
+import {mergeDiscoveryPreferences} from './discovery-preferences';
+import { jumpToQuote } from './quote-navigation';
+import { readDiscussion, quoteComment, submitNativeComment } from './discussion';
+import { handleStumble, startStumble } from './stumble';
+import { STUMBLE_MESSAGE, stumbleKey, commentPopupKey } from '@/shared/stumble';
+import { nativePageTags, readPageTags } from './page-tags';
+import { autoLikeStatus, invalidateAutoLikeRequests, tryAutoLike, updateAutoLike } from './auto-like';
+import { directShareUrl, sharedLikeReviewKey } from '@/shared/share-link';
+import { canonicalPageUrl, decodePersonalShare, personalShareMessage, encodePersonalShare, encodeCompactPersonalShare, SHARE_LIFETIME_MS } from '@wika/core';
+import { u8aToHex, u8aWrapBytes } from '@polkadot/util';
+import { getNetwork } from '@/shared/networks';
+import { restoreCommentHistory } from './comment-history';
 import { claimActivity } from './claim-activity';
-import { nativeClaims } from './claims';
+import { claimVerification, nativeClaims } from './claims';
 import { mnemonicGenerate } from '@polkadot/util-crypto';
 import { browser, type Browser } from 'wxt/browser';
 import { serializeError, WalletError } from '@/shared/errors';
@@ -32,27 +47,129 @@ import {
 import { cancelAutoLock, touch } from './autolock';
 import { bus } from './bus';
 import { chain } from './chain';
-import { ensureCrypto, exportJson, getMnemonic } from './keyring';
+import { ensureCrypto, exportJson, getMnemonic, getPair } from './keyring';
 import { dismissLegacy, listLegacy, migrateLegacy } from './migration';
 import {
+  cancelToolbarApproval,
+  reopenToolbarApproval,
   dappAccounts,
+  dappAuthorizeCommentUpload,
   dappEnable,
+  dappPurchase,
   dappSignPayload,
+  dappPublishComment,
+  dappSubmitComment, dappSubmitPageTags,
   dappSignRaw,
   listApprovals,
   resolveApproval,
   revokeSite,
 } from './sites';
-import { getActivity, getPrefs, getRawLocal, getSites } from './storage';
+import { getActivity, getSession, getPrefs, getRawLocal, getSites, removeSession, setSessionValue } from './storage';
 import { estimate, getEntry, submit } from './tx';
 import { changePassword, createVault, lock, unlock, verifyPassword } from './vault';
 
-type Context = { origin?: string; tabId?: number; frameId?: number };
+type Context = { origin?: string; tabId?: number; frameId?: number; url?: string };
 type Handler<T extends RequestType> = (payload: ParsedPayload<T>, ctx: Context) => Promise<ResponseMap[T]>;
 
 function requireOrigin(ctx: Context): string {
   if (!ctx.origin) throw new WalletError('FORBIDDEN', 'Missing origin');
   return ctx.origin;
+}
+
+let lastSharedReview = -Infinity;
+const tabNavigation = new Map<number, number>();
+
+async function reviewSharedLike(request: ParsedPayload<'dapp.reviewSharedLike'>, ctx: Context): Promise<ResponseMap['dapp.reviewSharedLike']> {
+  const origin = requireOrigin(ctx);
+  const discovery = import.meta.env.WXT_DISCOVERY_URL;
+  const isConfiguredSite = Boolean(discovery && origin === new URL(discovery).origin);
+  const isLocalDemo = origin === 'https://localhost' && getNetwork((await getPrefs()).networkId).kind === 'local';
+  const host = 'url' in request ? request.hostReferral : undefined;
+  if ((!isConfiguredSite && !isLocalDemo && !host) || ctx.frameId !== 0 || ctx.tabId === undefined) {
+    throw new WalletError('FORBIDDEN', 'Open this like on Wika Discovery or the referring page.');
+  }
+  const tabId = ctx.tabId;
+  const navigation = tabNavigation.get(tabId);
+  const tab = await browser.tabs.get(tabId);
+  if (!tab.active || !tab.url || new URL(tab.url).origin !== origin || (host && tab.url !== ctx.url)) {
+    throw new WalletError('BAD_REQUEST', 'Return to the referring tab and click Like again.');
+  }
+
+  const review = new URLSearchParams({ source: origin });
+  let source: string;
+  let url: string;
+  try {
+    // The full tab URL is a referral source only for signed host referrals.
+    // Discovery's own query string can be longer than a chain page identifier.
+    source = host ? canonicalPageUrl(tab.url.split('#', 1)[0]!) : origin + '/';
+    if ('token' in request) {
+      const { share } = decodePersonalShare(request.token);
+      url = share.target;
+      review.set('personal', request.token);
+      review.set('genesisHash', share.genesisHash);
+    } else {
+      url = canonicalPageUrl(request.url);
+      if (host) {
+        if (host.payload.sourcePage !== source || host.payload.targetPage !== url || host.payload.genesisHash !== request.genesisHash)
+          throw new Error('Referral does not match this tab or target.');
+        review.set('host', JSON.stringify(host));
+      }
+      review.set('genesisHash', request.genesisHash);
+    }
+    review.set('url', url);
+  } catch {
+    throw new WalletError('BAD_REQUEST', 'This Wika payment link is invalid.');
+  }
+  if('url' in request) {
+    const saved=await cachedReferral(url,request.genesisHash);
+    if(saved.token){review.set('personal',saved.token);review.delete('host');}
+  }
+  const stillActive = async () => {
+    const current = await browser.tabs.get(tabId);
+    return current.active && current.url === tab.url && current.windowId === tab.windowId
+      && (await browser.windows.get(tab.windowId)).focused && tabNavigation.get(tabId) === navigation;
+  };
+  const prefs = await getPrefs();
+  const scope = JSON.stringify([prefs.selectedAccount, prefs.networkId]);
+  const prior = await getSession(sharedLikeReviewKey(tabId));
+  const outstanding = (await getActivity()).some(entry => entry.accountId === prefs.selectedAccount && entry.networkId === prefs.networkId
+    && entry.params.kind === 'like' && entry.params.url === url && ['pending','sending','inBlock','unknown'].includes(entry.status));
+  if (outstanding) throw new WalletError('DUPLICATE', 'This like is already being tracked. Open Wallet Activity before trying again.');
+  if (prior?.tabUrl === tab.url && prior.expiresAt > Date.now() && prior.scope === scope && new URLSearchParams(prior.search).get('url') === url) {
+    if (!await stillActive()) throw new WalletError('BAD_REQUEST', 'Return to the referring tab.');
+    const opened = await browser.action.openPopup({ windowId: tab.windowId }).then(() => true).catch(() => false);
+    return { ok: true, opened };
+  }
+  if (!review.has('personal') && 'url' in request && request.likeClick && !request.reviewOnly && (host || isConfiguredSite)) {
+    const submitted = await tryAutoLike({
+      params: { kind: 'like', url, count: 1, expectedGenesisHash: request.genesisHash, hostReferral: host },
+      tabId, source, discovery: isConfiguredSite, stillActive, displayedPrice: request.displayedPrice,
+    });
+    if (typeof submitted === 'string') review.set('reason', submitted);
+    if (submitted === true) {
+      await removeSession([sharedLikeReviewKey(tabId)]).catch(() => {});
+      return { ok: true, opened: false, submitted: true };
+    }
+  }
+  if (!await stillActive()) throw new WalletError('BAD_REQUEST', 'Return to the referring tab and click Like again.');
+  if (Date.now() - lastSharedReview < 1500) {
+    throw new WalletError('BAD_REQUEST', 'A wallet request was just made. Try again in a moment.');
+  }
+  lastSharedReview = Date.now();
+
+  review.set('reviewId', crypto.randomUUID());
+  await setSessionValue(sharedLikeReviewKey(tabId), {
+    tabUrl: tab.url, scope,
+    search: review.toString(),
+    expiresAt: Date.now() + 120_000,
+  });
+
+  try {
+    await browser.action.openPopup({ windowId: tab.windowId });
+    return { ok: true, opened: true };
+  } catch {
+    return { ok: true, opened: false };
+  }
 }
 
 /** Connect lazily: the worker wakes for many reasons that do not need the chain. */
@@ -73,6 +190,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return getStatus();
   },
   'vault.lock': async () => {
+    invalidateAutoLikeRequests();
     await lock();
     await cancelAutoLock();
     return getStatus();
@@ -82,6 +200,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return null;
   },
   'vault.reset': async () => {
+    invalidateAutoLikeRequests();
     await resetWallet();
     await cancelAutoLock();
     return getStatus();
@@ -99,6 +218,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return null;
   },
   'account.select': async ({ id }) => {
+    invalidateAutoLikeRequests();
     await selectAccount(id);
     return null;
   },
@@ -113,27 +233,90 @@ const handlers: { [T in RequestType]: Handler<T> } = {
   },
 
   'prefs.update': async (patch) => {
+    if (patch.networkId || patch.selectedAccount) invalidateAutoLikeRequests();
     const prefs = await updatePrefs(patch);
     if (patch.networkId) await chain.use(prefs.networkId);
-    if (patch.autoLockMinutes) await touch(true);
+    if (patch.autoLockMinutes !== undefined) await touch(true);
     return prefs;
   },
+  'autoLike.status': async () => {
+    await ensureChain();
+    return autoLikeStatus();
+  },
+  'autoLike.update': ({ accountId, genesisHash, policy }) => updateAutoLike(accountId, genesisHash, policy),
   'chain.retry': async () => {
     await ensureChain();
     chain.retry();
     return null;
   },
 
+  'referral.resolve': async ({tabId,url})=>{
+    const tab=await browser.tabs.get(tabId);
+    if(!tab.active||normalizeUrl(tab.url??'')!==url)return {token:null};
+    const prefs=await getPrefs();await chain.use(prefs.networkId);const api=await chain.ready(4000);
+    if((await getPrefs()).networkId!==prefs.networkId)throw new WalletError('INVALID','The wallet network changed.');
+    return pageReferral(tabId,url,api.genesisHash.toHex());
+  },
+  'referral.forget': async ({token})=>{await forgetReferral(token);},
+  'share.create': async ({ accountId, url }) => {
+    const target = canonicalPageUrl(url.split('#', 1)[0]!);
+    const settings = await getPrefs();
+    await chain.use(settings.networkId);
+    const api = await chain.ready(10000);
+    if (!api.tx.likes?.likeWithPersonalReferral) throw new WalletError('INVALID', 'This network does not support personal referrals.');
+    const pair = await getPair(accountId);
+    if (pair.type !== 'sr25519') throw new WalletError('INVALID', 'Personal referrals currently require an sr25519 wallet.');
+    const view = await api.at(await api.rpc.chain.getFinalizedHead());
+    const clock = view.query.timestamp?.now;
+    if (!clock) throw new WalletError('INVALID', 'The chain clock is unavailable.');
+    const issuedAt = BigInt((await clock()).toString());
+    if ((await getPrefs()).networkId !== settings.networkId) throw new WalletError('INVALID', 'Network changed. Try sharing again.');
+    const share = { genesisHash: api.genesisHash.toHex(), target, sharer: pair.address,
+      issuedAt: issuedAt.toString(), expiresAt: (issuedAt + SHARE_LIFETIME_MS).toString() };
+    const signature = u8aToHex(pair.sign(u8aWrapBytes(personalShareMessage(share))));
+    await touch();
+    const token = encodePersonalShare({ share, signature });
+    const direct = directShareUrl(url, token);
+    if (direct) return direct;
+
+    const configuredNode = import.meta.env.WXT_DISCOVERY_NODE_URL;
+    const configuredDiscovery = !configuredNode || getNetwork(settings.networkId).endpoints.includes(configuredNode)
+      ? import.meta.env.WXT_DISCOVERY_URL : undefined;
+    const deployment = configuredDiscovery ??
+      (getNetwork(settings.networkId).kind === 'local' ? 'https://localhost/' : undefined);
+    if (!deployment) throw new WalletError('INVALID', 'Discovery is not configured for this wallet build.');
+    const link = new URL('/give', deployment);
+    if (link.protocol !== 'https:') throw new WalletError('INVALID', 'Discovery must use HTTPS.');
+    link.hash = new URLSearchParams({ target, personal: encodeCompactPersonalShare({share,signature}), visit: url }).toString();
+    return link.href;
+  },
   'tx.estimate': async ({ accountId, params }) => {
     await ensureChain();
     return estimate(accountId, params);
+  },
+  'tx.restoreComments': async () => {
+    await ensureChain();
+    await restoreCommentHistory();
+    return null;
   },
   'tx.submit': async ({ accountId, params }) => {
     await ensureChain();
     return submit(accountId, params);
   },
   'tx.status': ({ id }) => getEntry(id),
+  'quote.jump': ({quote}) => jumpToQuote(quote),
+  'dapp.jumpToQuote': ({quote},ctx) => {
+    if (!import.meta.env.WXT_DISCOVERY_URL || requireOrigin(ctx) !== new URL(import.meta.env.WXT_DISCOVERY_URL).origin || ctx.frameId !== 0) throw new WalletError('FORBIDDEN','Open this action on Wika Discovery.');
+    return jumpToQuote(quote);
+  },
+  'discussion.get': ({ page, after, sort, period }) => readDiscussion(page, after, sort, period),
+  'discussion.quote': ({ action }) => quoteComment(action),
+  'discussion.submit': ({ action, quote }) => submitNativeComment(action, quote),
+  'tags.get': ({ url }) => readPageTags(url),
+  'tags.quote': input => nativePageTags(input),
+  'tags.submit': input => nativePageTags(input, input.maxFee),
   'claims.activity': () => claimActivity(),
+  'claims.verification': ({ id }) => claimVerification(id),
   'claims.network': () => nativeClaims('network', {}),
   'claims.recover':payload=>nativeClaims('recover',payload),
   'claims.page': (payload) => nativeClaims('page', payload),
@@ -160,10 +343,59 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return null;
   },
 
-  'dapp.enable': ({ appName }, ctx) => dappEnable(requireOrigin(ctx), appName),
+  'dapp.enable': ({ appName }, ctx) => dappEnable(requireOrigin(ctx), appName, ctx),
+  'dapp.startStumble': (input, ctx) => startStumble(input, ctx),
+  'dapp.reopenApproval': (_, ctx) => reopenToolbarApproval(requireOrigin(ctx), ctx),
   'dapp.accounts': (_, ctx) => dappAccounts(requireOrigin(ctx)),
+  'dapp.discoveryLikes': async ({ genesisHash, urls }, ctx) => {
+    const origin = requireOrigin(ctx);
+    const discovery = import.meta.env.WXT_DISCOVERY_URL;
+    if (!discovery || origin !== new URL(discovery).origin || ctx.frameId !== 0) {
+      throw new WalletError('FORBIDDEN', 'Like status is only available on Wika Discovery.');
+    }
+    const [prefs, sites] = await Promise.all([getPrefs(), getSites()]);
+    const grant = sites[origin];
+    if (!grant) return { status: 'connect', liked: [] };
+    if (!prefs.selectedAccount || !grant.accounts.includes(prefs.selectedAccount)) {
+      return { status: 'account', liked: [] };
+    }
+    const account = await getAccount(prefs.selectedAccount);
+    if (!account) return { status: 'account', liked: [] };
+    await ensureChain();
+    const api = await chain.ready(4_000);
+    if (api.genesisHash.toHex() !== genesisHash) return { status: 'network', liked: [] };
+    const view = await api.at(await api.rpc.chain.getFinalizedHead());
+    const [values, price, activity, saved] = await Promise.all([
+      urls.length ? view.queryMulti(urls.map(url => [view.query.likes!.likes!, [account.address, canonicalPageUrl(url)]])) : [],
+      view.query.likes!.likePrice!().then(value => value.toString()).catch(() => undefined),
+      getActivity(), ctx.tabId === undefined ? undefined : getSession(sharedLikeReviewKey(ctx.tabId)),
+    ]);
+    const [latest, grants] = await Promise.all([getPrefs(), getSites()]);
+    if (latest.networkId !== prefs.networkId || latest.selectedAccount !== prefs.selectedAccount
+      || !grants[origin]?.accounts.includes(account.id)) {
+      return { status: 'account', liked: [] };
+    }
+    const requests: NonNullable<ResponseMap['dapp.discoveryLikes']['requests']> = activity.flatMap(entry =>
+      entry.accountId === account.id && entry.networkId === prefs.networkId && entry.params.kind === 'like'
+        && ['pending', 'sending', 'inBlock', 'unknown', 'finalized', 'failed'].includes(entry.status)
+        ? [{ url: entry.params.url, state: entry.status === 'unknown' || entry.status === 'finalized' || entry.status === 'failed' ? entry.status : 'pending' as const, error:entry.error }] : []);
+    if (saved && saved.expiresAt > Date.now() && saved.tabUrl === ctx.url && (!saved.scope || saved.scope === JSON.stringify([account.id, prefs.networkId]))) {
+      const target = new URLSearchParams(saved.search).get('url');
+      if (target && !requests.some(item => item.url === target)) requests.push({ url: target, state: 'review' });
+    }
+    return { status: 'ready', scope: JSON.stringify([account.id, prefs.networkId]), accountName: account.name, address: account.address,
+      price, decimals: chain.info.decimals, symbol: chain.info.symbol, requests,
+      actions:activity.flatMap(entry => entry.accountId === account.id && entry.networkId === prefs.networkId && entry.optimistic && urls.includes(entry.optimistic.page) ? [entry.optimistic] : []),
+      liked: urls.filter((_, index) => !values[index]?.isEmpty) };
+  },
+  'dapp.reviewSharedLike': (request, ctx) => reviewSharedLike(request, ctx),
+  'dapp.purchase': ({order},ctx)=>dappPurchase(requireOrigin(ctx),order,ctx),
   'dapp.signPayload': ({ payload }, ctx) => dappSignPayload(requireOrigin(ctx), payload as never, ctx),
-  'dapp.signRaw': ({ payload }, ctx) => dappSignRaw(requireOrigin(ctx), payload),
+  'dapp.submitPageTags': ({ payload }, ctx) => dappSubmitPageTags(requireOrigin(ctx), payload as never, ctx),
+  'dapp.publishComment': (request,ctx) => dappPublishComment(requireOrigin(ctx),request,ctx),
+  'dapp.submitComment': ({ payload, preview }, ctx) => dappSubmitComment(requireOrigin(ctx), payload as never, ctx, preview),
+  'dapp.authorizeCommentUpload': (payload, ctx) => dappAuthorizeCommentUpload(requireOrigin(ctx), payload, ctx),
+  'dapp.signRaw': ({ payload }, ctx) => dappSignRaw(requireOrigin(ctx), payload, ctx),
 
   'debug.snapshot': async () => {
     if (!import.meta.env.DEV) throw new WalletError('FORBIDDEN', 'Debug is only available in development builds');
@@ -203,7 +435,7 @@ export async function dispatch(type: string, rawPayload: unknown, ctx: Context &
   if (!parsed.success) {
     throw new WalletError('BAD_REQUEST', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
   }
-  if (ctx.trusted && type !== 'vault.status') void touch();
+  if (ctx.trusted && type !== 'vault.status' && type !== 'claims.verification') void touch();
   const handler = handlers[type] as Handler<RequestType>;
   return handler(parsed.data as never, ctx);
 }
@@ -217,6 +449,11 @@ async function startTopic(topic: Topic, params: unknown, emit: (data: unknown) =
       const push = () => void getStatus().then(emit);
       push();
       return bus.on('status', push);
+    }
+    case 'claimActivity': {
+      const push = () => void claimActivity().then(emit);
+      push();
+      return bus.on('claimActivity', push);
     }
     case 'activity': {
       const push = () => void getActivity().then(emit);
@@ -319,9 +556,27 @@ function handlePort(port: Browser.runtime.Port): void {
 }
 
 export function registerRouter(): void {
+  browser.tabs.onUpdated.addListener((id, change) => {
+    if (change.status === 'loading' || change.url) tabNavigation.set(id, (tabNavigation.get(id) ?? 0) + 1);
+    if (change.status === 'loading' || change.url) cancelToolbarApproval(id);
+  });
+  browser.tabs.onRemoved.addListener((tabId) => {
+    tabNavigation.delete(tabId);
+    cancelToolbarApproval(tabId);
+    void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId)]).catch(() => {});
+  });
+  let openPopups = 0;
   browser.runtime.onConnect.addListener((port) => {
     if (!isTrustedSender(port.sender)) {
       port.disconnect();
+      return;
+    }
+    if (port.name === 'popup-lifetime' && port.sender?.url === browser.runtime.getURL('/popup.html')) {
+      openPopups++;
+      port.onMessage.addListener(() => {}); // Receive the popup heartbeat.
+      port.onDisconnect.addListener(() => {
+        if (--openPopups === 0) void setSessionValue('popupClosedAt', Date.now()).catch(() => {});
+      });
       return;
     }
     handlePort(port);
@@ -329,13 +584,21 @@ export function registerRouter(): void {
 
   // Content scripts relay dapp.* requests with one-shot messages.
   browser.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (r: unknown) => void) => {
+    if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind===PREFERENCE_SYNC&&'value' in raw) {
+      mergeDiscoveryPreferences(raw.value,sender).then(value=>sendResponse({ok:true,value})).catch(error=>sendResponse({ok:false,error:serializeError(error)}));
+      return true;
+    }
+    if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind===STUMBLE_MESSAGE) {
+      handleStumble(raw,sender).then(data=>sendResponse({ok:true,data})).catch(error=>sendResponse({ok:false,error:serializeError(error)}));
+      return true;
+    }
     const parsed = clientMessageSchema.safeParse(raw);
     if (!parsed.success || parsed.data.kind !== 'req') return undefined;
     const msg = parsed.data;
     const trusted = isTrustedSender(sender);
     const origin = trusted ? undefined : senderOrigin(sender);
     record(origin ?? 'extension', msg.type, msg.payload);
-    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId })
+    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId, url: sender.url })
       .then((data) => sendResponse({ kind: 'res', id: msg.id, ok: true, data: data ?? null } satisfies ServerMessage))
       .catch((err: unknown) => sendResponse({ kind: 'res', id: msg.id, ok: false, error: serializeError(err) } satisfies ServerMessage));
     return true;

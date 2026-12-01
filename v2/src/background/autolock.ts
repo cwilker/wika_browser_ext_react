@@ -13,13 +13,19 @@ export async function touch(force = false): Promise<void> {
   lastTouch = now;
   if ((await getVaultState()) !== 'unlocked') return;
   const { autoLockMinutes } = await getPrefs();
+  if (autoLockMinutes === 0) {
+    await browser.alarms.clear(ALARM);
+    return;
+  }
   // Alarms survive worker suspension, unlike setTimeout.
   await browser.alarms.create(ALARM, { delayInMinutes: autoLockMinutes });
 }
 
 export function registerAutoLock(): void {
   browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === ALARM) void lock();
+    if (alarm.name === ALARM) void getPrefs().then(({ autoLockMinutes }) => {
+      if (autoLockMinutes > 0) return lock();
+    });
   });
   // storage.session is already cleared on browser exit; lock explicitly too.
   browser.runtime.onStartup.addListener(() => void lock());

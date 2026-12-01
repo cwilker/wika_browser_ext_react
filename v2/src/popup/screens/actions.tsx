@@ -1,9 +1,15 @@
+import {ActionStatus} from '@/ui/ActionStatus';
+import { browser } from 'wxt/browser';
+import { getSession, removeSession } from '@/background/storage';
+import { sharedLikeReviewKey } from '@/shared/share-link';
+import {usePageReferral} from '../referral';
+import { shareTokenFromUrl } from '@/shared/share-link';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { checkAddress, decodeAddress } from '@polkadot/util-crypto';
 import { u8aEq } from '@polkadot/util';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { explorerBlockUrl, getNetwork } from '@/shared/networks';
@@ -21,6 +27,7 @@ import { Screen } from '../layout';
 import { PaysBack, StakeSummary, useLikeCheck, WhereItGoes } from '../like';
 import { useUi } from '../store';
 import { useActiveTabUrl } from '../tab';
+import { ClaimTransaction, useClaimTransactions } from '../claim-transactions';
 
 // ---- Review ----------------------------------------------------------------
 
@@ -33,7 +40,9 @@ function Review({
   title,
   rows,
   extra,
+  referralControl,
   onBack,
+  onSubmitted,
 }: {
   account: AccountMeta;
   params: TxParams;
@@ -41,12 +50,15 @@ function Review({
   rows: ReactNode;
   /** Shown under the receipt, e.g. where a like's payment goes. */
   extra?: ReactNode;
+  referralControl?: ReactNode;
   onBack: () => void;
+  onSubmitted?: () => Promise<void>;
 }) {
   const navigate = useNavigate();
   const fmt = useFormat();
   const { data: connection } = useConnection();
   const submit = useRequest('tx.submit');
+  const updateWorkspace = useUi((s) => s.updateWorkspace);
   const estimate = useQuery({
     queryKey: ['estimate', account.id, params],
     queryFn: () => client.request('tx.estimate', { accountId: account.id, params }),
@@ -70,12 +82,17 @@ function Review({
             busy={submit.isPending}
             disabled={!estimate.data || !!insufficient}
             onClick={async () => {
-              const reviewed=params.kind==='like'&&estimate.data?.economicTerms?{...params,economicTerms:estimate.data.economicTerms}:params;
+              const reviewed = params.kind === 'like' && estimate.data?.economicTerms
+                ? { ...params, economicTerms: estimate.data.economicTerms, personalQuoteExpiry: estimate.data.personalQuoteExpiry }
+                : params;
               const entry = await submit.mutateAsync({ accountId: account.id, params:reviewed });
+              await onSubmitted?.().catch(() => {});
+              if (params.kind === 'send') updateWorkspace({ send: undefined });
+              if (params.kind === 'like') updateWorkspace({ likeUrl: undefined, likeCount: undefined });
               await navigate({ to: '/tx/$id', params: { id: entry.id }, replace: true });
             }}
           >
-            Confirm and sign
+            {params.kind === 'like' ? 'Approve like' : 'Confirm and sign'}
           </Button>
         </div>
       }
@@ -89,23 +106,32 @@ function Review({
         {estimate.error && <Notice tone="danger">{estimate.error.message}</Notice>}
         {estimate.data && (
           <>
-            <StatRow label={COST_LABEL[params.kind]} value={fmt.amount(estimate.data.cost, 6)} />
-            <StatRow label="Network fee" value={fmt.amount(estimate.data.fee, 6)} />
-            <StatRow label="Total" value={fmt.amount(estimate.data.total, 6)} strong />
+            <StatRow label={COST_LABEL[params.kind]} value={fmt.amount(estimate.data.cost, fmt.decimals)} />
+            <StatRow label="Network fee" value={fmt.amount(estimate.data.fee, fmt.decimals)} />
+            <StatRow label="Total" value={fmt.amount(estimate.data.total, fmt.decimals)} strong />
             <StatRow label="Available" value={fmt.amount(estimate.data.freeBalance)} />
           </>
         )}
       </Card>
+      {estimate.data?.hostQuote && <Card>
+        <StatRow label="Host referral recipient" value={<FullAddress address={estimate.data.hostQuote.recipient} />} />
+        <StatRow label="Host referral allocation" value={fmt.amount(estimate.data.hostQuote.reward, 8)} />
+      </Card>}
+      {referralControl}
       {insufficient && <Notice tone="danger">Your balance does not cover this transaction and its fee.</Notice>}
       {submit.error && <Notice tone="danger">{submit.error.message}</Notice>}
       {estimate.data?.economicQuote ? <Card>
         <h2 className="font-semibold">Page payout policy</h2>
-        <p>{estimate.data.economicQuote.policy.ownerBps/100}% owner · {estimate.data.economicQuote.policy.supporterBps/100}% supporters · {estimate.data.economicQuote.policy.referralBps/100}% referrals · {estimate.data.economicQuote.policy.protocolBps/100}% protocol.</p>
+        <p>{estimate.data.economicQuote.policy.ownerBps/100}% owner · {estimate.data.economicQuote.policy.supporterBps > 0 && `${estimate.data.economicQuote.policy.supporterBps/100}% supporters · `}{estimate.data.economicQuote.policy.referralBps/100}% referrals · {estimate.data.economicQuote.policy.protocolBps/100}% protocol.</p>
         <StatRow label="Retained owner allocation" value={fmt.amount(estimate.data.economicQuote.retainedOwner,8)} />
         <StatRow label={estimate.data.economicQuote.policy.model===0?'Endorsement debit at most':'Endorsement debit'} value={fmt.amount((BigInt(estimate.data.economicQuote.cost)-BigInt(estimate.data.economicQuote.retainedOwner)).toString(),8)} />
-        <StatRow label="Supporter budget" value={fmt.amount(estimate.data.economicQuote.supporterBudget,8)} />
+        {params.kind === 'like' && params.personalShareToken && <>
+          <StatRow label="Personal referral recipient" value={<FullAddress address={estimate.data.economicQuote.recipient} />} />
+          <StatRow label="Referral allocation" value={fmt.amount(estimate.data.economicQuote.referralAmount, 8)} />
+        </>}
+        {estimate.data.economicQuote.policy.model !== 2 && <StatRow label="Supporter budget" value={fmt.amount(estimate.data.economicQuote.supporterBudget,8)} />}
         <StatRow label="Protocol credit" value={fmt.amount(estimate.data.economicQuote.protocolAmount,8)} />
-        <p className="text-xs">{estimate.data.economicQuote.referralToTarget?'Unused referrals fund the target owner; unclaimed rewards are held in page escrow.':'Legacy referral routing applies.'} The first payment locks the policy. Empty supporter intervals fund the likes pot. Self-owner allocations are retained. Future payouts are not guaranteed.</p>
+        <p className="text-xs">{params.kind === 'like' && params.personalShareToken ? 'The personal referral goes to the wallet shown above.' : estimate.data.economicQuote.referralToTarget ? 'Unused referrals fund the target owner; unclaimed rewards are held in page escrow.' : 'Legacy referral routing applies.'} Self-owner allocations are retained.{estimate.data.economicQuote.policy.model !== 2 && ' Empty supporter intervals fund the likes pot.'}</p>
       </Card>:extra}
     </Screen>
   );
@@ -130,22 +156,49 @@ function LikeReview({
   account,
   params,
   onBack,
+  onSubmitted,
+  reason,
+  source,
 }: {
   account: AccountMeta;
+  reason?: string;
+  source?: string;
+  onSubmitted?: () => Promise<void>;
   params: Extract<TxParams, { kind: 'like' }>;
   onBack: () => void;
 }) {
   const { info, terms } = useLikeCheck(params.url, account);
+  const [withoutReferral, setWithoutReferral] = useState(false);
+  const forget=useRequest('referral.forget');
+  const referralQueries=useQueryClient();
+  const [forgotten,setForgotten]=useState(false);
+  const payment = withoutReferral ? { ...params, personalShareToken: undefined } : params;
   return (
     <Review
       account={account}
-      params={params}
+      params={payment}
+      referralControl={params.personalShareToken && (
+        <Card>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={withoutReferral} onChange={(event) => setWithoutReferral(event.target.checked)} />
+            Pay without personal referral
+          </label>
+          <Button variant="ghost" disabled={forgotten||forget.isPending} onClick={()=>{
+            void forget.mutateAsync({token:params.personalShareToken!}).then(()=>{setForgotten(true);setWithoutReferral(true);referralQueries.setQueriesData({queryKey:['page-referral']},{token:null});void referralQueries.invalidateQueries({queryKey:['page-referral']});}).catch(()=>{});
+          }}>{forgotten?'Saved referral forgotten':'Forget this page’s saved referral'}</Button>
+          {forget.error&&<Notice tone="danger">{forget.error.message}</Notice>}
+        </Card>
+      )}
       title="Review like"
       onBack={onBack}
+      onSubmitted={onSubmitted}
       rows={
         <>
           <StatRow label="Page" value={<span className="break-all text-xs">{params.url}</span>} />
           <StatRow label="Likes" value={params.count} />
+          {source && <StatRow label="Requested by" value={<span className="break-all text-xs">{source}</span>} />}
+          {reason && <p className="py-2 text-xs text-muted">{reason}</p>}
+          {params.hostReferral && <StatRow label="Referring page" value={<span className="break-all text-xs">{params.hostReferral.payload.sourcePage}</span>} />}
           {params.referrerUrl && <StatRow label="Referred by" value={<span className="break-all text-xs">{params.referrerUrl}</span>} />}
         </>
       }
@@ -161,13 +214,13 @@ function LikeReview({
   );
 }
 
-export function Like({ search }: { search: { url?: string; count?: number; ref?: string; review?: boolean } }) {
+export function Like({ search }: { search: { url?: string; count?: number; ref?: string; review?: boolean; personal?: string; genesisHash?: string; reason?: string; source?: string; reviewId?: string; host?: Extract<TxParams, { kind: "like" }>["hostReferral"] } }) {
   const account = useSelectedAccount();
   const tab = useActiveTabUrl();
-  const { likeDraft, setLikeDraft } = useUi();
+  const { likeDraft, setLikeDraft, workspace, updateWorkspace } = useUi();
   const [reviewing, setReviewing] = useState<Extract<TxParams, { kind: 'like' }> | null>(
     search.review && search.url && search.count
-      ? { kind: 'like', url: search.url, count: search.count, referrerUrl: undefined }
+      ? { kind: 'like', url: search.url, count: search.count, referrerUrl: undefined, personalShareToken: search.personal, hostReferral: search.host, expectedGenesisHash: search.genesisHash }
       : null,
   );
   const schema = z.object({
@@ -178,20 +231,45 @@ export function Like({ search }: { search: { url?: string; count?: number; ref?:
       .trim()
       .refine((v) => !v || !!normalizeUrl(v), 'Enter an http(s) address'),
   });
-  const startUrl = search.url ?? tab.url ?? '';
+  const startUrl = search.url ?? workspace?.likeUrl ?? tab.url ?? '';
   // The tab's referrer only describes the tab's own page.
   const startRef = '';
   // Referral credit is requested by registered hosts through signed dapp payments.
   const form = useForm<z.input<typeof schema>, unknown, z.output<typeof schema>>({
     resolver: zodResolver(schema),
-    values: { url: startUrl, count: search.count ?? likeDraft.count, referrerUrl: startRef },
+    values: { url: startUrl, count: search.count ?? workspace?.likeCount ?? likeDraft.count, referrerUrl: startRef },
     resetOptions: { keepDirtyValues: true },
   });
+  useEffect(() => {
+    if (search.url) updateWorkspace({ likeUrl: search.url.slice(0, 2048), likeCount: search.count });
+  }, [search.url, search.count, updateWorkspace]);
+  useEffect(() => {
+    const subscription = form.watch((draft, { name }) => {
+      if (name === 'url') updateWorkspace({ likeUrl: draft.url?.slice(0, 2048) });
+      if (name === 'count') {
+        const count = Number(draft.count);
+        updateWorkspace({ likeCount: Number.isInteger(count) && count >= 1 && count <= MAX_LIKES_PER_TX ? count : undefined });
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [form, updateWorkspace]);
   const url = normalizeUrl(form.watch('url') ?? '');
+  const referral=usePageReferral(tab,url);
   const check = useLikeCheck(url, account);
 
   if (!account) return null;
-  if (reviewing) return <LikeReview account={account} params={reviewing} onBack={() => setReviewing(null)} />;
+  if (reviewing) {
+    const dismiss = async () => {
+      if (!search.reviewId) return;
+      const [active] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (active?.id === undefined) return;
+      const key = sharedLikeReviewKey(active.id);
+      const saved = await getSession(key);
+      if (saved && new URLSearchParams(saved.search).get('reviewId') === search.reviewId) await removeSession([key]);
+    };
+    return <LikeReview source={search.source} reason={search.reason} account={account} params={reviewing}
+      onSubmitted={dismiss} onBack={() => { void dismiss().catch(() => {}); setReviewing(null); }} />;
+  }
 
   const count = Number(form.watch('count'));
   const countError = form.formState.errors.count?.message ?? (form.formState.isSubmitted ? check.countError(count) : undefined);
@@ -207,6 +285,9 @@ export function Like({ search }: { search: { url?: string; count?: number; ref?:
             url: normalizeUrl(v.url)!,
             count: v.count,
             referrerUrl: v.referrerUrl ? normalizeUrl(v.referrerUrl)! : undefined,
+            personalShareToken: shareTokenFromUrl(v.url)
+              ?? (normalizeUrl(v.url) === search.url ? search.personal : undefined)
+              ?? (normalizeUrl(v.url) === tab.url ? referral.token : undefined),
           });
         })}
       >
@@ -223,12 +304,13 @@ export function Like({ search }: { search: { url?: string; count?: number; ref?:
             {likesLabel(check.info.likes)} so far · {check.info.owner ? `owner ${shortAddress(check.info.owner)}` : 'unclaimed'}
           </p>
         )}
-        <Field label="Number of likes" htmlFor="count" error={countError} hint={`Up to ${check.maxLikes} from this account.`}>
-          <Input id="count" inputMode="numeric" {...form.register('count')} />
-        </Field>
-        <p className="text-sm text-muted">Registered hosts request referral credit through their Wika controls. This wallet payment has no host referral.</p>
+        <details><summary className="py-2 text-sm text-brand-text">Change quantity · {count} like{count === 1 ? '' : 's'}</summary>
+          <Field label="Number of likes" htmlFor="count" error={countError} hint={`Up to ${check.maxLikes} from this account.`}>
+            <Input id="count" inputMode="numeric" {...form.register('count')} />
+          </Field>
+        </details>
         <div className="mt-auto">
-          <Button block type="submit" disabled={check.alreadyLiked}>
+          <Button block type="submit" disabled={check.alreadyLiked||referral.pending}>
             Review
           </Button>
         </div>
@@ -243,7 +325,7 @@ export function Send() {
   const account = useSelectedAccount();
   const fmt = useFormat();
   const checkAddr = useAddressCheck();
-  const { sendDraft, setSendDraft } = useUi();
+  const { workspace, updateWorkspace } = useUi();
   const { data: balance } = useTopic('balance', { address: account?.address ?? '' }, !!account);
   const [reviewing, setReviewing] = useState<Extract<TxParams, { kind: 'send' }> | null>(null);
   const { data: estimate } = useQuery({
@@ -269,7 +351,13 @@ export function Send() {
       path: ['amount'],
       message: 'More than your available balance',
     });
-  const form = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema), defaultValues: sendDraft, mode: 'onTouched' });
+  const form = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema), defaultValues: workspace?.send ?? { to: '', amount: '' }, mode: 'onTouched' });
+  useEffect(() => {
+    const subscription = form.watch((draft) => {
+      updateWorkspace({ send: { to: draft.to?.slice(0, 256) ?? '', amount: draft.amount?.slice(0, 128) ?? '' } });
+    });
+    return () => subscription.unsubscribe();
+  }, [form, updateWorkspace]);
   const to = form.watch('to');
   let isSelf = false;
   try {
@@ -301,7 +389,6 @@ export function Send() {
       <form
         className="flex flex-1 flex-col gap-4"
         onSubmit={form.handleSubmit((v) => {
-          setSendDraft(v);
           setReviewing({ kind: 'send', to: v.to.trim(), amount: parseUnits(v.amount, fmt.decimals)!.toString() });
         })}
       >
@@ -350,14 +437,26 @@ const STEPS: { status: ActivityEntry['status'][]; label: string }[] = [
   { status: ['finalized'], label: 'Finalized' },
 ];
 
+const COMMENT_ACTIVITY_LABELS = {
+  publish: 'Published comment',
+  reply: 'Published reply',
+  edit: 'Edited comment',
+  delete: 'Deleted comment',
+};
+
 function successText(entry: ActivityEntry, amount: (v: string) => string): string {
   switch (entry.params.kind) {
+    case 'purchase': return `Purchased ${entry.params.title}`;
     case 'like':
       return `You liked ${displayUrl(entry.params.url)} ${entry.params.count === 1 ? 'once' : `${entry.params.count} times`}.`;
     case 'send':
       return `Sent ${amount(entry.params.amount)} to ${shortAddress(entry.params.to)}.`;
     case 'claim':
       return 'Ownership check requested.';
+    case 'pageTags':
+      return `Updated tags for ${displayUrl(entry.params.url)}`;
+    case 'comment':
+      return COMMENT_ACTIVITY_LABELS[entry.params.action] + '.';
   }
 }
 
@@ -389,7 +488,8 @@ function LikeOutcome({ entry }: { entry: ActivityEntry & { params: { kind: 'like
 function retryRoute(entry: ActivityEntry) {
   switch (entry.params.kind) {
     case 'like':
-      return { to: '/like', search: { url: entry.params.url, count: entry.params.count, ref: entry.params.referrerUrl } } as const;
+      if (entry.params.hostReferral || entry.autoLike) return undefined;
+      return { to: '/like', search: { url: entry.params.url, count: entry.params.count, ref: entry.params.referrerUrl, personal: entry.params.personalShareToken } } as const;
     case 'send':
       return { to: '/send' } as const;
     case 'claim':
@@ -408,13 +508,14 @@ export function TxStatusScreen({ id }: { id: string }) {
   const stepIndex = STEPS.findIndex((s) => s.status.includes(entry.status));
   const explorer = entry.blockHash ? explorerBlockUrl(entry.endpoint, entry.blockHash) : null;
   const settled = entry.status === 'finalized' || entry.status === 'failed';
+  const retry = retryRoute(entry);
   return (
     <Screen
       title="Transaction"
       footer={
         <div className="flex gap-2">
-          {entry.status === 'failed' && (
-            <Button variant="secondary" onClick={() => void navigate(retryRoute(entry))}>
+          {entry.status === 'failed' && retry && (
+            <Button variant="secondary" onClick={() => void navigate(retry)}>
               Try again
             </Button>
           )}
@@ -443,7 +544,31 @@ export function TxStatusScreen({ id }: { id: string }) {
           );
         })}
       </ol>
+      <ActionStatus state={entry.status === 'failed' || entry.status === 'finalized' || entry.status === 'unknown' ? entry.status : 'pending'}/>
       {entry.status === 'finalized' && <Notice tone="ok">{successText(entry, (v) => fmt.amount(v))}</Notice>}
+      {entry.params.kind === 'purchase' && <Card>
+        <StatRow label="Purchase" value={entry.params.title} />
+        <StatRow label="Merchant" value={<span className="break-all font-mono text-xs">{entry.params.merchant}</span>} />
+        <StatRow label="Price" value={fmt.amount(entry.params.amount, 8)} />
+        {entry.fee && <StatRow label="Estimated network fee" value={fmt.amount(entry.fee, 8)} />}
+        <StatRow label="Order" value={<span className="break-all font-mono text-xs">{entry.params.orderRef}</span>} />
+        <a className="mt-2 block py-2 text-sm text-brand-text underline" href={entry.params.origin} target="_blank" rel="noopener noreferrer">Return to merchant to view or recover access</a>
+      </Card>}
+      {entry.params.kind === 'comment' && <Card>
+        <StatRow label="Action" value={activityTitle(entry, (v) => fmt.amount(v))} />
+        {entry.params.page && <StatRow label="Page" value={<span className="break-all">{entry.params.page}</span>} />}
+        {entry.params.commentId && <StatRow label="Comment ID" value={entry.params.commentId} />}
+        {entry.params.page && import.meta.env.WXT_DISCOVERY_URL && <a className="mt-2 block py-2 text-sm text-brand-text underline" href={new URL('/?' + new URLSearchParams({ page: entry.params.page, ...(entry.params.commentId ? { comment: entry.params.commentId } : {}) }) + '#discussion', import.meta.env.WXT_DISCOVERY_URL).href} target="_blank" rel="noreferrer">Open discussion ↗</a>}
+        {entry.fee && <StatRow label="Estimated network fee" value={fmt.amount(entry.fee, 8)} />}
+      </Card>}
+      {entry.autoLike && <Card>
+        <StatRow label="Approval" value={<Link to="/settings">Automatic likes</Link>} />
+        <StatRow label="Requested by" value={<span className="break-all text-xs">{entry.autoLike.source}</span>} />
+        <StatRow label="Like price" value={fmt.amount(entry.autoLike.cost, 8)} />
+        {entry.fee && <StatRow label="Network fee" value={fmt.amount(entry.fee, 8)} />}
+        {entry.autoLike.recipient && <StatRow label="Host referral recipient" value={<FullAddress address={entry.autoLike.recipient} />} />}
+        {entry.autoLike.reward && <StatRow label="Host referral allocation" value={fmt.amount(entry.autoLike.reward, 8)} />}
+      </Card>}
       {entry.params.kind === 'like' && entry.status === 'finalized' && (
         <LikeOutcome entry={entry as ActivityEntry & { params: { kind: 'like' } }} />
       )}
@@ -461,7 +586,7 @@ export function TxStatusScreen({ id }: { id: string }) {
         </Notice>
       )}
       {!settled && (
-        <p className="text-xs text-muted">You can close this window; the wallet keeps tracking the transaction and notifies you when it settles.</p>
+        <p className="text-xs text-muted">You can close the popup. The wallet keeps tracking the transaction in Activity.</p>
       )}
       {explorer && (
         <a
@@ -478,37 +603,29 @@ export function TxStatusScreen({ id }: { id: string }) {
   );
 }
 
-const STATUS_LABEL: Record<ActivityEntry['status'], string> = {
-  pending: 'Pending',
-  sending: 'Sending',
-  inBlock: 'In block',
-  finalized: 'Finalized',
-  failed: 'Failed',
-  unknown: 'Unknown',
-};
-
 function activityTitle(entry: ActivityEntry, amount: (v: string) => string): string {
   switch (entry.params.kind) {
+    case 'purchase': return `Purchased ${entry.params.title}`;
     case 'like':
       return `Liked ${displayUrl(entry.params.url)} ×${entry.params.count}`;
     case 'send':
       return `Sent ${amount(entry.params.amount)}`;
     case 'claim':
       return `Claim ${displayUrl(entry.params.url)}`;
+    case 'pageTags':
+      return `Updated tags for ${displayUrl(entry.params.url)}`;
+    case 'comment':
+      return COMMENT_ACTIVITY_LABELS[entry.params.action];
   }
 }
 
 const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-export function Activity() {
-  const { data: activity } = useTopic('activity', {});
+function ActivityList({ entries }: { entries: ActivityEntry[] }) {
   const fmt = useFormat();
   return (
-    <Screen title="Activity">
-      {!activity && <Spinner />}
-      {activity?.length === 0 && <p className="text-sm text-muted">Likes, sends and claims you make with this wallet appear here.</p>}
       <ul className="flex flex-col divide-y divide-line">
-        {activity?.map((entry) => (
+        {entries.map((entry) => (
           <li key={entry.id}>
             <Link
               to="/tx/$id"
@@ -527,12 +644,65 @@ export function Activity() {
                   !['finalized', 'failed'].includes(entry.status) && 'bg-warn/10 text-warn',
                 )}
               >
-                {STATUS_LABEL[entry.status]}
+                <ActionStatus state={entry.status === 'failed' || entry.status === 'finalized' || entry.status === 'unknown' ? entry.status : 'pending'}/>
               </span>
             </Link>
           </li>
         ))}
       </ul>
+  );
+}
+
+export function Activity() {
+  const { data: activity } = useTopic('activity', {});
+  const { data: connection } = useConnection();
+  const account = useSelectedAccount();
+  const { data: network } = useQuery({
+    queryKey: ['claims-network', connection?.networkId, connection?.endpoint],
+    queryFn: async () => JSON.parse(await client.request('claims.network', {})) as { genesisHash: string },
+    enabled: !!account && !!connection?.networkId,
+    retry: false,
+  });
+  const commentHistory = useQuery({
+    queryKey: ['restore-comment-history', account?.id, connection?.networkId, connection?.endpoint],
+    queryFn: () => client.request('tx.restoreComments', {}),
+    enabled: !!account && connection?.state === 'connected',
+    retry: false,
+  });
+  const { rows: claims, error } = useClaimTransactions(account?.id, network?.genesisHash);
+  const [visibleClaims, setVisibleClaims] = useState(12);
+  const pending = activity?.filter(entry => ['pending', 'sending', 'inBlock'].includes(entry.status)) ?? [];
+  const history = activity?.filter(entry => !['pending', 'sending', 'inBlock'].includes(entry.status)) ?? [];
+  return (
+    <Screen title="Activity">
+      {!activity && <Spinner />}
+      <section aria-labelledby="pending-transactions">
+        <h2 id="pending-transactions" className="text-sm font-semibold">Pending transactions</h2>
+        {pending.length ? <ActivityList entries={pending} /> :
+          activity && <p className="text-sm text-muted">No transactions pending.</p>}
+      </section>
+      {commentHistory.isFetching && <p role="status" className="text-xs text-muted">Checking for earlier comment transactions…</p>}
+      {commentHistory.isError && <div className="flex flex-col gap-2">
+        <p role="alert" className="text-xs text-muted">{commentHistory.error.message}</p>
+        <Button variant="secondary" onClick={() => void commentHistory.refetch()}>Retry loading comment history</Button>
+      </div>}
+      {history.length > 0 && (
+        <section aria-labelledby="transaction-history">
+          <h2 id="transaction-history" className="text-sm font-semibold">Transaction history</h2>
+          <ActivityList entries={history} />
+        </section>
+      )}
+      <section aria-labelledby="claim-transactions" className="flex flex-col gap-2">
+        <h2 id="claim-transactions" className="text-sm font-semibold">Page claim &amp; reward transactions</h2>
+        {error && <p role="alert">{error.message}</p>}
+        {claims?.length === 0 && <p className="text-sm text-muted">No claim transactions for this wallet on this network.</p>}
+        {claims?.slice(0, visibleClaims).map(entry => <ClaimTransaction key={entry.id} entry={entry} link />)}
+        {claims && claims.length > visibleClaims && (
+          <Button variant="secondary" onClick={() => setVisibleClaims(count => count + 12)}>
+            Show older claim transactions
+          </Button>
+        )}
+      </section>
     </Screen>
   );
 }

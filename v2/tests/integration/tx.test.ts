@@ -321,3 +321,40 @@ describe('safe claims capability boundary', () => {
     expect(mock.extrinsic.signAndSend).not.toHaveBeenCalled();
   });
 });
+
+describe('comment activity', () => {
+  it.each(['Published', 'Edited', 'Deleted'])('waits for a finalized %s receipt', async method => {
+    const mock = createApi();
+    const { account } = await setup(mock.api);
+    const { watchCommentTransaction } = await import('@/background/comment-activity');
+    let callback: (result: unknown) => void;
+    const stop = vi.fn();
+    const send = vi.fn(async (listener: (result: unknown) => void) => {
+      expect((await activity())[0]?.status).toBe('pending');
+      callback = listener;
+      return stop;
+    });
+    const body = { bodyHash: '0xabc', charge: '0', recipient: account.address };
+    const comment = method === 'Published'
+      ? { action: 'publish' as const, page: 'https://example.org/', parent: '2', ...body }
+      : { action: method === 'Edited' ? 'edit' as const : 'delete' as const, id: '9', revision: '1', ...body };
+    const result = watchCommentTransaction({
+      api: mock.api as never,
+      tx: { hash: { toHex: () => '0xcafe' }, send } as never,
+      account, comment, networkId: 'testnet', endpoint: 'ws://node', fee: '5',
+    });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    callback!({ status: status('InBlock'), events: [] });
+    await vi.waitFor(async () => expect((await activity())[0]).toMatchObject({ status: 'inBlock' }));
+    callback!({
+      status: status('Finalized'),
+      events: [{ event: { section: 'comments', method, data: [n(9), n(2)] } }],
+    });
+    expect(await result).toEqual({ id: '9', revision: method === 'Edited' ? '2' : undefined });
+    expect((await activity())[0]).toMatchObject({
+      status: 'finalized', txHash: '0xcafe',
+      params: { kind: 'comment', action: method === 'Published' ? 'reply' : comment.action, commentId: '9' },
+    });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+});

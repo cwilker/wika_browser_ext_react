@@ -55,6 +55,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Chrome sizes toolbar popups from their document's intrinsic width. Give the
+ * document a preferred width before any viewport-relative shell rules apply.
+ * A percentage cap still permits narrow extension-document previews. */
+body {
+  width: 360px;
+  max-width: 100%;
+}
+
 ::selection {
   background: color-mix(in srgb, #2eabe1 30%, transparent);
 }
@@ -81,3 +89,28 @@ body {
 .native-claims .wika-claim button:focus-visible { outline: 2px solid var(--brand-text); outline-offset: 2px; }
 .native-claims .wika-claim textarea, .native-claims .wika-claim select { padding: .5rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--fg); width: 100%; }
 .native-claims .wika-claim aside, .native-claims .wika-claim [aria-label="Transaction quote"] { background: var(--surface); border: 1px solid var(--warn); color: var(--fg); padding: .75rem; }
+
+.wallet-shell { width: 100%; height: min(600px, 100dvh); }
+html.toolbar-popup,
+html.toolbar-popup body,
+html.toolbar-popup .wallet-shell {
+  width: 360px;
+  height: 600px;
+  max-width: none;
+  max-height: none;
+}
+.wallet-shell main { min-height: 0; }
+.wallet-shell button, .wallet-shell summary, .wallet-shell input, .wallet-shell select { min-height: 44px; }
+.wallet-shell textarea { font-family: var(--font-sans); font-size: 14px; line-height: 1.5; }
+.wallet-shell h1, .wallet-shell h2, .wallet-shell p, .wallet-shell a { overflow-wrap: anywhere; }
+.liked-state { background: #fff0df; color: #8a3900; }
+.dark .liked-state { background: #583115; color: #ffbd80; }
+.wallet-shell :focus-visible { outline: 2px solid var(--brand-text); outline-offset: 2px; }
+.wallet-shell h1:focus { outline: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+:root { --control-line: #7c8999; }
+.dark { --control-line: #71839a; }
+.wallet-shell input:not([type=checkbox]), .wallet-shell select, .wallet-shell textarea,
+.wallet-shell button.border, .wallet-shell a.border { border-color: var(--control-line); }

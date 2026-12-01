@@ -1,8 +1,9 @@
-import {quoteEconomics} from "@wika/core";
+import { decodePersonalShare, personalShareForCall, quoteEconomics, quotePersonalReferral, referralPayloadForCall, validateReferral } from "@wika/core";
 import type { ApiPromise } from '@polkadot/api';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { ISubmittableResult } from '@polkadot/types/types';
 import { checkAddress, decodeAddress } from '@polkadot/util-crypto';
+import { u8aEq, u8aToHex, u8aToString } from '@polkadot/util';
 import { browser } from 'wxt/browser';
 import { decodeDispatchError, WalletError, type DispatchErrorLike } from '@/shared/errors';
 import { formatAmount } from '@/shared/units';
@@ -12,7 +13,7 @@ import { getAccount } from './accounts';
 import { bus } from './bus';
 import { chain, codecToString, decodeBalance } from './chain';
 import { getPair } from './keyring';
-import { getActivity, setLocal } from './storage';
+import { getActivity, getLocal, setLocal } from './storage';
 import { wikaQuery, wikaTx } from './wika-api';
 
 export const ACTIVITY_CAP = 200;
@@ -34,17 +35,41 @@ function withActivity<T>(fn: (list: ActivityEntry[]) => { list: ActivityEntry[];
   return run;
 }
 
-function upsert(entry: ActivityEntry): Promise<ActivityEntry> {
+export function upsert(entry: ActivityEntry): Promise<ActivityEntry> {
   return withActivity((list) => {
     const rest = list.filter((e) => e.id !== entry.id);
     return { list: [entry, ...rest].sort((a, b) => b.createdAt - a.createdAt), result: entry };
   });
 }
 
-function patch(id: string, changes: Partial<ActivityEntry>): Promise<ActivityEntry | undefined> {
+export function restoreActivity(entries: ActivityEntry[]): Promise<void> {
+  return withActivity(list => {
+    const byHash = new Map(entries.map(entry => [entry.txHash, entry]));
+    const merged = list.map(entry => {
+      if (entry.params.kind !== 'comment' || !entry.txHash) return entry;
+      const recovered = byHash.get(entry.txHash);
+      if (!recovered || recovered.accountId !== entry.accountId ||
+          (recovered.networkId !== entry.networkId && recovered.blockHash !== entry.blockHash)) return entry;
+      byHash.delete(entry.txHash);
+      return entry.status === 'finalized' ? entry : { ...recovered, id: entry.id, fee: entry.fee, optimistic:entry.optimistic ? {...entry.optimistic,status:'finalized' as const,commentId:recovered.params.kind === 'comment' ? recovered.params.commentId : entry.optimistic.commentId} : undefined };
+    });
+    return { list: [...merged, ...byHash.values()].sort((a, b) => b.createdAt - a.createdAt), result: undefined };
+  });
+}
+
+export function patch(id: string, changes: Partial<ActivityEntry>): Promise<ActivityEntry | undefined> {
   return withActivity((list) => {
     let updated: ActivityEntry | undefined;
-    const next = list.map((e) => (e.id === id ? (updated = { ...e, ...changes, updatedAt: Date.now() }) : e));
+    const next = list.map((e) => {
+      if (e.id !== id) return e;
+      if (['finalized','failed'].includes(e.status) && changes.status && changes.status !== e.status) return e;
+      updated = {...e,...changes,updatedAt:Date.now()};
+      if (updated.optimistic) updated.optimistic = {...updated.optimistic,
+        status:updated.status === 'finalized' || updated.status === 'failed' || updated.status === 'unknown' ? updated.status : 'pending',
+        commentId:updated.params.kind === 'comment' ? updated.params.commentId ?? updated.optimistic.commentId : updated.optimistic.commentId,
+        error:updated.error};
+      return updated;
+    });
     return { list: next, result: updated };
   });
 }
@@ -73,7 +98,11 @@ export function validateParams(params: TxParams, ss58Prefix: number): TxParams {
       const url = canonicalUrl(params.url);
       if (params.kind === 'claim') return { kind: 'claim', url };
       const referrerUrl = params.referrerUrl?.trim() ? canonicalUrl(params.referrerUrl) : undefined;
-      return { kind: 'like', url, count: params.count, referrerUrl, ...(params.economicTerms?{economicTerms:params.economicTerms}:{}) };
+      return {
+        kind: 'like', url, count: params.count, referrerUrl, expectedGenesisHash: params.expectedGenesisHash, hostReferral: params.hostReferral,
+        ...(params.economicTerms ? { economicTerms: params.economicTerms } : {}),
+        ...(params.personalShareToken ? { personalShareToken: params.personalShareToken, personalQuoteExpiry: params.personalQuoteExpiry } : {}),
+      };
     }
     case 'send': {
       validateAddress(params.to, ss58Prefix);
@@ -101,9 +130,20 @@ export function validateAddress(address: string, ss58Prefix: number): void {
   if (!ok) throw new WalletError('INVALID', `Address is not for this network${error ? ` (${error})` : ''}`);
 }
 
-function buildExtrinsic(a: ApiPromise, params: TxParams): SubmittableExtrinsic<'promise'> {
+export function buildExtrinsic(a: ApiPromise, params: TxParams): SubmittableExtrinsic<'promise'> {
   switch (params.kind) {
     case 'like': {
+      if (params.hostReferral) {
+        const { payload, publicKey, signature } = params.hostReferral;
+        return a.tx.likes!.likeWithReferral!(referralPayloadForCall(payload), publicKey, signature);
+      }
+      if (params.personalShareToken) {
+        const referral = decodePersonalShare(params.personalShareToken);
+        return a.tx.likes!.likeWithPersonalReferral!(
+          personalShareForCall(referral.share), referral.signature, params.count,
+          params.personalQuoteExpiry, params.economicTerms!.hash,
+        );
+      }
       // like(url, url_ref, num_likes): url_ref is the referring page; '' for none.
       return params.economicTerms ? a.tx.likes!.likeWithTerms!(params.url,params.count,params.economicTerms.version,params.economicTerms.hash) : wikaTx(a).likes.like(params.url, params.referrerUrl ?? '', params.count);
     }
@@ -134,13 +174,13 @@ export async function estimate(accountId: AccountId, raw: TxParams): Promise<TxE
   const tx = buildExtrinsic(a, params);
   const [info, cost, balanceInfo] = await Promise.all([
     tx.paymentInfo(account.address),
-    actionCost(a, params),
+    economicQuote ? BigInt(economicQuote.terms.cost) : actionCost(a, params),
     wikaQuery(a).system.account(account.address),
   ]);
   const fee = BigInt(info.partialFee.toString());
   const total = fee + cost;
   const free = BigInt(decodeBalance(balanceInfo).free);
-  return { economicQuote:economicQuote?.economics,economicTerms:params.kind==='like'?params.economicTerms:undefined,fee: fee.toString(), cost: cost.toString(), total: total.toString(), freeBalance: free.toString() };
+  return { hostQuote: params.kind === 'like' && params.hostReferral && economicQuote ? { recipient: economicQuote.terms.recipient, reward: economicQuote.terms.referralAmount } : undefined, economicQuote:economicQuote?.economics,economicTerms:params.kind==='like'?params.economicTerms:undefined,personalQuoteExpiry:params.kind==='like'?params.personalQuoteExpiry:undefined,fee: fee.toString(), cost: cost.toString(), total: total.toString(), freeBalance: free.toString() };
 }
 
 // ---- Submitting ------------------------------------------------------------
@@ -157,6 +197,7 @@ function describe(params: TxParams, decimals: number, symbol: string): string {
 }
 
 function notify(entry: ActivityEntry): void {
+  if ((entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) return;
   const title = entry.status === 'finalized' ? 'Transaction finalized' : 'Transaction failed';
   const message =
     entry.status === 'finalized' ? describe(entry.params, chain.info.decimals, chain.info.symbol) : (entry.error ?? 'Unknown error');
@@ -170,11 +211,11 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
   const a = await api();
   const params = validateParams(raw, chain.info.ss58Prefix);
   const pair = await getPair(accountId);
-  await nativeEconomicQuote(a,account.address,params,true);
+  const economicQuote = await nativeEconomicQuote(a,account.address,params,true);
   const tx = buildExtrinsic(a, params);
 
   const [cost, balanceInfo, info] = await Promise.all([
-    actionCost(a, params),
+    economicQuote ? BigInt(economicQuote.terms.cost) : actionCost(a, params),
     wikaQuery(a).system.account(account.address),
     tx.paymentInfo(account.address),
   ]);
@@ -246,7 +287,7 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
  * tell, so the entry is marked unknown with a pointer to the explorer.
  */
 export async function reconcile(): Promise<void> {
-  const pending = (await getActivity()).filter((e) => ['pending', 'sending', 'inBlock'].includes(e.status));
+  const pending = (await getActivity()).filter((e) => !e.autoLike && ['pending', 'sending', 'inBlock'].includes(e.status));
   if (!pending.length) return;
   let a: ApiPromise;
   try {
@@ -259,12 +300,20 @@ export async function reconcile(): Promise<void> {
     if (!entry.blockHash || !entry.txHash || entry.networkId !== chain.info.networkId) {
       await patch(entry.id, {
         status: 'unknown',
-        error: 'The extension restarted before this transaction was confirmed. Check your balance or the explorer.',
+        error: entry.params.kind === 'pageTags' ? 'The extension restarted before this tag update was confirmed. Refresh page tags before submitting again.' : 'The extension restarted before this transaction was confirmed. Check your balance or the explorer.',
       });
       continue;
     }
     try {
       const block = await a.rpc.chain.getBlock(entry.blockHash);
+      if ((entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) {
+        const finalized = await a.rpc.chain.getHeader(await a.rpc.chain.getFinalizedHead());
+        const height = block.block.header.number.unwrap();
+        if (finalized.number.unwrap().lt(height) || (await a.rpc.chain.getBlockHash(height)).toHex() !== entry.blockHash) {
+          await patch(entry.id, { status: 'unknown', error: 'The extension restarted before finalization was confirmed.' });
+          continue;
+        }
+      }
       const index = block.block.extrinsics.findIndex((x) => x.hash.toHex() === entry.txHash);
       const events = (await (await a.at(entry.blockHash)).query.system!.events!()) as unknown as {
         phase: { isApplyExtrinsic: boolean; asApplyExtrinsic: { eq(n: number): boolean } };
@@ -280,7 +329,30 @@ export async function reconcile(): Promise<void> {
           error: decodeDispatchError(failed.event.data[0] as DispatchErrorLike, a.registry),
         });
       } else {
-        await patch(entry.id, { status: 'finalized' });
+        const params = entry.params;
+        if (params.kind === 'purchase') {
+          const receipt = mine.find(({event})=>event.section==='purchases' && event.method==='Purchased' && event.data[3]?.toString()===params.orderRef);
+          await patch(entry.id, receipt ? {status:'finalized'} : {status:'unknown',error:'No matching finalized purchase receipt.'});
+        } else if (params.kind === 'comment') {
+          const method = params.action === 'edit' ? 'Edited' : params.action === 'delete' ? 'Deleted' : 'Published';
+          const receipt = mine.find(({ event }) => event.section === 'comments' && event.method === method);
+          const commentId = receipt?.event.data[0]?.toString();
+          if (!commentId) {
+            await patch(entry.id, { status: 'unknown', error: 'The finalized transaction has no comment receipt.' });
+            continue;
+          }
+          await patch(entry.id, { status: 'finalized', params: { ...params, commentId } });
+        } else if (params.kind === 'pageTags') {
+          const receipt = mine.find(({ event }) => event.section === 'owners' && event.method === 'PageTagsUpdated');
+          const data = receipt?.event.data;
+          if (!data || u8aToString(a.registry.createType('Bytes', data[0]).toU8a(true)) !== params.url || data[2]?.toString() !== params.period) {
+            await patch(entry.id, { status: 'unknown', error: 'The finalized transaction has no matching page tags receipt.' });
+            continue;
+          }
+          await patch(entry.id, { status: 'finalized', params: { ...params, revision: data[3]!.toString() } });
+        } else {
+          await patch(entry.id, { status: 'finalized' });
+        }
       }
     } catch {
       await patch(entry.id, { status: 'unknown', error: 'Could not read the transaction outcome' });
@@ -288,8 +360,41 @@ export async function reconcile(): Promise<void> {
   }
 }
 
-async function nativeEconomicQuote(a:ApiPromise,payer:string,params:TxParams,requireCommitment:boolean){
- if(params.kind!=='like' || !a.query.likes?.economicsActive || (await a.query.likes.economicsActive()).toString()!=='true')return;
+export async function nativeEconomicQuote(a:ApiPromise,payer:string,params:TxParams,requireCommitment:boolean){
+ if (params.kind !== 'like') return;
+ if (params.expectedGenesisHash && params.expectedGenesisHash !== a.genesisHash.toHex())
+   throw new WalletError('INVALID', 'Switch to the Wika network used by this Discovery page, then try again.');
+ if (params.hostReferral) {
+   if (params.personalShareToken || params.referrerUrl || params.count !== 1 || params.url !== params.hostReferral.payload.targetPage)
+     throw new WalletError('INVALID', 'The host referral does not match this like.');
+   const { authorizationId, requestId } = params.hostReferral.payload;
+   const scope = `${a.genesisHash.toHex()}:${u8aToHex(decodeAddress(payer))}`;
+   const request = `${authorizationId}:${requestId}`;
+   if ((await getLocal('autoLikeLedger'))?.some(row => row.scope === scope && row.request === request && row.spent !== '0'))
+     throw new WalletError('DUPLICATE', 'This referral request was already submitted. Check Activity.');
+   return validateReferral(a as unknown as Parameters<typeof validateReferral>[0], params.hostReferral, payer, params.url,
+     (await a.rpc.chain.getHeader()).hash.toHex());
+ }
+ if (params.personalShareToken) {
+   const referral = decodePersonalShare(params.personalShareToken);
+   if (params.referrerUrl || referral.share.target !== params.url)
+     throw new WalletError('INVALID', 'This referral belongs to a different page.');
+   if (referral.share.genesisHash !== a.genesisHash.toHex())
+     throw new WalletError('INVALID', 'This referral belongs to a different Wika network.');
+   if (u8aEq(decodeAddress(referral.share.sharer), decodeAddress(payer)))
+     throw new WalletError('INVALID', 'You cannot earn a referral from your own payment. Use a different paying wallet or choose Pay without personal referral.');
+   if (requireCommitment && !params.personalQuoteExpiry)
+     throw new WalletError('INVALID', 'Review the referral payment before signing.');
+   const api = a as unknown as Parameters<typeof quotePersonalReferral>[0];
+   const quote = await quotePersonalReferral(api, payer, referral, params.count, params.personalQuoteExpiry,
+     (await a.rpc.chain.getHeader()).hash.toHex());
+   if (requireCommitment && (params.economicTerms?.version !== 2 || params.economicTerms.hash !== quote.termsHash))
+     throw new WalletError('INVALID', 'TermsChanged: review current payouts before signing.');
+   params.personalQuoteExpiry = quote.quoteExpiry;
+   params.economicTerms = { version: 2, hash: quote.termsHash };
+   return quote;
+ }
+ if (!a.query.likes?.economicsActive || (await a.query.likes.economicsActive()).toString() !== 'true') return;
  if(params.referrerUrl)throw new WalletError('INVALID','Use a host-signed referral from its website.');
  const q=await quoteEconomics(a as unknown as Parameters<typeof quoteEconomics>[0],payer,params.url,'',params.count,'0',(await a.rpc.chain.getHeader()).hash.toHex());
  if(requireCommitment && (!params.economicTerms || params.economicTerms.version!==2 || params.economicTerms.hash!==q.termsHash))throw new WalletError('INVALID','TermsChanged: review current payouts before signing.');

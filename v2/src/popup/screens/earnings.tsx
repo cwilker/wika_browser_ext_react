@@ -1,5 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
-import { client } from '@/ui/client';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 import { displayUrl, likesLabel, stakeOf, type Stake } from '@/shared/likes';
@@ -44,9 +42,9 @@ function ClaimedPage({ url, address }: { url: string; address: string }) {
   const owned = info?.owner === address;
   return (
     <li className="flex items-center justify-between gap-3 py-2.5">
-      <p className="min-w-0 truncate text-sm" title={url}>
+      <Link to="/claim" search={{ url }} className="min-w-0 py-2 text-sm font-semibold text-brand-text" title={url}>
         {displayUrl(url)}
-      </p>
+      </Link>
       {!info ? (
         <Spinner className="h-4 w-4 text-muted" />
       ) : owned ? (
@@ -92,16 +90,16 @@ export function Earnings() {
 
   return (
     <Screen title="Earnings">
-      <Card className="flex flex-col gap-1">
+      {terms?.model !== 2 && <Card className="flex flex-col gap-1">
         <p className="text-sm text-muted">Paid back from your likes</p>
         <p className="text-2xl font-bold tabular-nums">≈ {fmt.amount(repaid, 4)}</p>
         <p className="text-xs text-muted">
           {max > repaid ? `Up to ${fmt.amount(max - repaid, 4)} more can come from later likes. Not guaranteed.` : liked.length ? 'Everything you were owed has been repaid.' : ''}
         </p>
-      </Card>
+      </Card>}
 
       <Link to="/claim" className="font-semibold text-brand-text">Manage page claims, challenges & author withdrawals</Link>
-      <NativeClaimHistory address={account.address} />
+      <Link to="/activity" className="text-sm text-brand-text">View claim and reward transactions</Link>
       <section aria-labelledby="liked-heading" className="flex flex-col">
         <h2 id="liked-heading" className="text-sm font-semibold">
           Pages you liked
@@ -110,7 +108,7 @@ export function Earnings() {
           <Spinner className="mt-2 h-4 w-4 text-muted" />
         ) : liked.length === 0 ? (
           <p className="mt-1 text-sm text-muted">
-            Like a page and you join its queue: later likes on it repay you, front of the queue first.{' '}
+            {terms.model !== 2 && 'Like a page and you join its queue: later likes on it repay you, front of the queue first. '}
             <Link to="/home" className="font-semibold text-brand-text hover:underline">
               Find a page to like
             </Link>
@@ -139,8 +137,8 @@ export function Earnings() {
       )}
 
       <p className="mt-auto text-xs text-muted">
-        Covers likes and claims made from this wallet on {connection?.networkName ?? 'this network'}. Amounts use today's like
-        price; each repayment was paid at the price of its day. Referral shares aren't tracked yet.
+        Covers likes and claims made from this wallet on {connection?.networkName ?? 'this network'}.
+        {terms?.model !== 2 && " Payback estimates use today's Like price."}
       </p>
     </Screen>
   );
@@ -148,17 +146,4 @@ export function Earnings() {
 
 function replacer(_key: string, value: unknown) {
   return typeof value === 'bigint' ? value.toString() : value;
-}
-
-
-function NativeClaimHistory({ address }: { address: string }) {
-  const { data: connection } = useConnection();
-  const { data: network } = useQuery({ queryKey: ['claims-network', connection?.networkId], queryFn: async () => JSON.parse(await client.request('claims.network', {})) as { genesisHash: string }, retry: false });
-  const { data, error } = useQuery({ queryKey: ['claims-activity'], queryFn: () => client.request('claims.activity', {}), refetchInterval: 6000 });
-  const rows = data?.filter(entry => entry.address === address && entry.genesisHash === network?.genesisHash);
-  return <section aria-label="Native claim activity" className="flex flex-col gap-2"><h2 className="font-semibold">Author claim activity</h2>
-    {error && <p role="alert">{error.message}</p>}
-    {!rows?.length && <p className="text-xs text-muted">Claim and reward operations from this wallet appear here. This is a local history, not a complete portfolio.</p>}
-    {rows?.map(entry => <Card key={entry.id}><Link to="/claim" search={{ url: entry.url }} className="break-all text-sm font-semibold text-brand-text">{displayUrl(entry.url)}</Link><p className="text-xs">{entry.action} · {entry.status}</p>{entry.status === 'pending' && <p className="text-xs text-muted">Awaiting a receipt. If the wallet restarted, open the page and check on-chain state before retrying.</p>}{entry.error && <p className="text-xs text-danger">{entry.error}</p>}{entry.txHash && <code className="break-all text-[10px]">{entry.txHash}</code>}</Card>)}
-  </section>;
 }

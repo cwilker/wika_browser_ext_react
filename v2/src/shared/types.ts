@@ -97,7 +97,7 @@ export type UrlInfo = {
 
 export type TxParams =
   /** referrerUrl: the page that sent the user here; its owner earns a share. */
-  | { kind: 'like'; url: string; referrerUrl?: string; count: number; economicTerms?: {version:2;hash:string} }
+  | { kind: 'like'; url: string; referrerUrl?: string; hostReferral?: import("zod").output<typeof import("./messages").hostReferralSchema>; count: number; personalShareToken?: string; expectedGenesisHash?: string; personalQuoteExpiry?: string; economicTerms?: {version:2;hash:string} }
   | { kind: 'send'; to: string; amount: string }
   | { kind: 'claim'; url: string };
 
@@ -112,9 +112,13 @@ export type ActivityEntry = {
   address: string;
   networkId: string;
   endpoint: string;
-  params: TxParams;
+  params: TxParams | {kind:'purchase';orderRef:string;title:string;merchant:string;amount:string;origin:string;genesisHash:string} | { kind: 'pageTags'; url: string; period: string; revision: string } | {
+    kind: 'comment'; action: 'publish' | 'reply' | 'edit' | 'delete'; page?: string; commentId?: string; bodyHash?: string;
+  };
   status: TxStatus;
+  optimistic?: import("@wika/shared/optimistic").OptimisticAction;
   fee?: string;
+  autoLike?: { source: string; cost: string; recipient?: string; reward?: string };
   txHash?: Hex;
   blockHash?: Hex;
   error?: string;
@@ -123,6 +127,8 @@ export type ActivityEntry = {
 };
 
 export type TxEstimate = {
+  hostQuote?: { recipient: string; reward: string };
+  personalQuoteExpiry?: string;
   economicQuote?: import("@wika/core").EconomicTerms;
   economicTerms?: {version:2;hash:string};
   fee: string;
@@ -155,7 +161,14 @@ export type PendingApproval =
       fee: string | null;
       raw: { method: string; genesisHash: string; specVersion: string; nonce: string; tip: string };
       genesisMatches: boolean;
+      purchase?: import('@wika/core').PurchaseOrder;
       economics?: import('../background/economics').EconomicApproval;
+      pageTags?: { url: string; period: string; revision: string; topics: number[]; contentLabel: number };
+      nativeComment?: import('./discussion').NativeCommentAction;
+      comment?:
+        | { action: 'publish'; page: string; parent: string | null; bodyHash: string; charge: string; recipient: string }
+        | { action: 'edit'; id: string; revision: string; bodyHash: string; charge: string; recipient: string }
+        | { action: 'delete'; id: string; revision: string };
       referral?: { target: string; source: string; owner: string; recipient: string; amount: string; cost: string; count: number };
       createdAt: number;
     }
@@ -168,8 +181,21 @@ export type PendingApproval =
       data: string;
       /** UTF-8 rendering of data when it decodes cleanly. */
       text: string | null;
+      commentUpload?: { quote?: import('./comment-quote').PassageQuote; text: string; type?: import('./comment-content').CommentType | null; expiresAt: number; genesisHash: string };
+      personalShare?: import("@wika/core").PersonalShare;
       publishingProof?: { page: string; genesisHash: string; expiresAt: string; nonce: string };
       createdAt: number;
     };
 
 export type InjectedAccountJson = { address: string; name: string; type: 'sr25519'; genesisHash?: string | null };
+
+
+export type AutoLikePolicy = { discovery: boolean; registered: boolean; perLike: string; daily: string };
+export type AutoLikeSettings = {
+  accountId: AccountId;
+  genesisHash: string;
+  supported: boolean;
+  policy?: AutoLikePolicy;
+  remaining?: string;
+  resetsAt: number;
+} | null;
