@@ -4,10 +4,10 @@ import { StumbleBar, stumbleRequest } from '@/content/StumbleBar';
 import '@/content/stumble.css';
 
 export default defineContentScript({
-  matches:['http://*/*','https://*/*'],runAt:'document_idle',cssInjectionMode:'ui',
+  matches:['http://*/*','https://*/*'],runAt:'document_start',cssInjectionMode:'ui',
   async main(ctx) {
     if(window.top!==window)return;
-    const result=await stumbleRequest('get').catch(()=>null);
+    const result=await stumbleRequest('peek').catch(()=>null);
     if(!result?.state||ctx.isInvalid)return;
     const initial=result.state;
     const ui=await createShadowRootUi(ctx,{
@@ -25,6 +25,8 @@ export default defineContentScript({
       },
       onRemove(root){root?.unmount();},
     });
-    ui.mount();
+    if(ctx.isInvalid)return;
+    ui.autoMount();
+    ctx.onInvalidated(()=>ui.remove());
   },
 });

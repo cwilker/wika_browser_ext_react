@@ -11,3 +11,6 @@ button:hover{background:#eaf2f7}button:focus-visible{outline:3px solid #d46d16;o
 
 .drag{cursor:grab;touch-action:none;width:20px;padding-inline:1px;flex-shrink:0;color:#71839a}.drag:active{cursor:grabbing}.drag svg{stroke-width:4px;width:14px}
 .like{min-width:0}.like span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.brand{position:relative}.page-loading{position:absolute;top:2px;right:1px;width:7px;height:7px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:wika-page-loading .8s linear infinite;pointer-events:none}@keyframes wika-page-loading{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.page-loading{animation:none;border-style:dotted}}

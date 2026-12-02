@@ -56,9 +56,13 @@ export async function startStumble(input: StumbleStart, ctx: Context): Promise<{
   return {ok:true,count:pages.length};
 }
 
-async function stateFor(session: StumbleSession, url: string | null, tabId: number): Promise<StumbleState> {
-  const base: StumbleState = {offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
+function navigationState(session: StumbleSession, url: string | null): StumbleState {
+  return {offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
     hasMore:session.position+1<session.pages.length||Boolean(session.cursor&&session.pages.length<500),wallet:'unavailable',liked:false,pending:false,unknown:false,review:false,supported:Boolean(url)};
+}
+
+async function stateFor(session: StumbleSession, url: string | null, tabId: number): Promise<StumbleState> {
+  const base = navigationState(session,url);
   if(!url)return base;
   const status=await getStatus();
   if(status.state==='none'||!status.prefs.selectedAccount)return {...base,wallet:'setup'};
@@ -91,12 +95,13 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
   const tabId=sender.tab.id;
   const run=async():Promise<StumbleResponse>=>{
     const session=await getSession(stumbleKey(tabId));
-    if(!session||session.expiresAt<Date.now()) {if(session)await removeSession([stumbleKey(tabId)]);return {state:null};}
+    if(!session||session.expiresAt<Date.now()) {if(session&&request.action!=='peek')await removeSession([stumbleKey(tabId)]);return {state:null};}
     const tab=await browser.tabs.get(tabId);
     // Read current browser URL, never a target supplied by a website. Redirects
     // and manual navigation keep the bar, but likes/comments belong to that URL.
     if(!tab.url||!await currentDocument(sender,tab))return {state:null};
     const url=discussionPageForTab(tab.url,import.meta.env.WXT_DISCOVERY_URL);
+    if(request.action==='peek')return {state:{...navigationState(session,url),initializing:true}};
     if(request.action==='get')return {state:await stateFor(session,url,tabId)};
     active(tab,{frameId:sender.frameId,url:tab.url});
     if(!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','Return to this browser window.');
@@ -216,6 +221,9 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
     return {opened,message:opened?'Review the like in Wika Wallet.':'Click the Wika icon in the browser toolbar to review this like.'};
   };
+  // Read-only startup can paint the toolbar without waiting behind a previous
+  // document's RPC lookup. Payment and navigation actions keep their serial lock.
+  if(request.action==='peek')return run();
   const prior=locks.get(tabId)??Promise.resolve();
   const result=prior.catch(()=>{}).then(run);locks.set(tabId,result);
   try{return await result;}finally{if(locks.get(tabId)===result)locks.delete(tabId);}

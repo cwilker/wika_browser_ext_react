@@ -247,3 +247,29 @@ it('rejects replaced, inactive or unverifiable documents even when the URL is id
  frame.mockRejectedValueOnce(Error('Frame is gone'));
  expect(await module.handleStumble({kind:STUMBLE_MESSAGE,action:'next'},sender)).toEqual({state:null});
 });
+
+it('paints a read-only startup state without waiting for an in-flight node lookup',async()=>{
+ const {send}=await setupReadyWallet();
+ const {chain}=await import('@/background/chain');
+ let release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ vi.mocked(chain.ready).mockImplementationOnce(async()=>{await gate;throw Error('Offline for this check');});
+ const pending=send('get');
+ try {
+  await vi.waitFor(()=>expect(chain.ready).toHaveBeenCalledOnce());
+  expect((await send('peek')).state).toMatchObject({initializing:true,wallet:'unavailable',position:1});
+  expect(chain.ready).toHaveBeenCalledOnce();
+ }finally{release();await pending;}
+});
+it('startup does not mutate expired sessions or expose a replaced document',async()=>{
+ const {send,bg,target,module}=await setup();
+ const tab=await fakeBrowser.tabs.get(target.id!);
+ vi.spyOn(fakeBrowser.webNavigation,'getFrame').mockResolvedValue({documentId:'new-document',url:tab.url,documentLifecycle:'active'} as never);
+ expect(await module.handleStumble({kind:STUMBLE_MESSAGE,action:'peek'},{id:fakeBrowser.runtime.id,tab,frameId:0,url:tab.url,documentId:'old-document'})).toEqual({state:null});
+ const session=(await bg.storage.getSession(stumbleKey(target.id!)))!;
+ session.expiresAt=Date.now()-1;await bg.storage.setSessionValue(stumbleKey(target.id!),session);
+ expect(await send('peek')).toEqual({state:null});
+ expect(await bg.storage.getSession(stumbleKey(target.id!))).toEqual(session);
+ expect(await send('get')).toEqual({state:null});
+ expect(await bg.storage.getSession(stumbleKey(target.id!))).toBeUndefined();
+});
