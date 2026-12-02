@@ -329,17 +329,26 @@ and after unlocking. A tab with a preset viewport does not cover this regression
 
 ### Wika Explore
 
-Discovery's **Explore ↗** starts a dedicated article tab with the compact
-extension-owned Next / paid Like / Comments bar. It does not frame or proxy the
-article. The original Discovery tab remains open for API access on the LAN.
-Minimize persists across article reloads; Close removes the session and leaves
-the website open. The grid icon returns to Discovery. Browsing itself needs no
-account or unlock; comments and payments use the existing native toolbar flows.
+Explore is a Discovery feature. Discovery's **Explore** link opens its own
+browser screen with previews, Previous/Next, comments and preferences; browsing
+works without an extension. `@wika/shared/explore` owns selection, shuffle,
+deduplication, bounded pagination, history and preference changes.
+
+The optional **Use floating toolbar ↗** button hands that controller's current
+selection and position to this browser adapter without reshuffling. The adapter
+opens one publisher tab and provides the compact Previous / Next / paid Like /
+Comments overlay. It handles browser tab operations, local session storage,
+network transport and wallet security, rather than defining the browsing rules.
+It does not frame or proxy articles. The helper works with Discovery closed;
+returning to an open Discovery tab synchronizes the current selection. Minimize
+persists across article reloads; Close leaves the website open. Browsing needs
+no account or unlock; comments and payments use existing native toolbar flows.
 
 Only a real top-frame Discovery click can start a session. The isolated bar uses
 a closed shadow root; synthetic website clicks cannot activate its controls.
 Raw exploration actions are not exposed through the dapp provider. Background
-authorization binds every action to its tab, top frame and actual browser URL.
+authorization binds every action to its tab and current top-level document.
+Action targets come from the actual browser URL, including after SPA changes.
 Redirects use the landed page's identity. Explore honors the existing Discovery automatic-like setting for the exact queued
 page in a live Discovery session. It binds the displayed account/network scope
 and price, and retains spend limits, fee bounds and active-page checks. Missing
