@@ -68,7 +68,7 @@ import { getActivity, getSession, getPrefs, getRawLocal, getSites, removeSession
 import { estimate, getEntry, submit } from './tx';
 import { changePassword, createVault, lock, unlock, verifyPassword } from './vault';
 
-type Context = { origin?: string; tabId?: number; frameId?: number; url?: string };
+type Context = { origin?: string; tabId?: number; frameId?: number; url?: string; documentId?: string };
 type Handler<T extends RequestType> = (payload: ParsedPayload<T>, ctx: Context) => Promise<ResponseMap[T]>;
 
 function requireOrigin(ctx: Context): string {
@@ -598,7 +598,7 @@ export function registerRouter(): void {
     const trusted = isTrustedSender(sender);
     const origin = trusted ? undefined : senderOrigin(sender);
     record(origin ?? 'extension', msg.type, msg.payload);
-    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId, url: sender.url })
+    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId, url: sender.url, documentId:sender.documentId })
       .then((data) => sendResponse({ kind: 'res', id: msg.id, ok: true, data: data ?? null } satisfies ServerMessage))
       .catch((err: unknown) => sendResponse({ kind: 'res', id: msg.id, ok: false, error: serializeError(err) } satisfies ServerMessage));
     return true;

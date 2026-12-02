@@ -1,3 +1,4 @@
+import {EXPLORE_CHANGED,EXPLORE_SYNC,exploreSelectionSchema,saveExploreSelection} from '@wika/shared/explore';
 import {PREFERENCE_SYNC,PREFERENCE_CHANGED,PREFERENCES_KEY,validatePreferences,readPreferences} from '@/shared/feed-preferences';
 import { jumpInDocument } from '@/shared/quote-document';
 import { QUOTE_JUMP, validPassageQuote } from '@/shared/comment-quote';
@@ -13,6 +14,16 @@ export default defineContentScript({
   main() {
     const discovery=import.meta.env.WXT_DISCOVERY_URL;
     if(window.top===window&&discovery&&location.origin===new URL(discovery).origin) {
+      browser.runtime.onMessage.addListener((message:unknown,sender,respond:(value:unknown)=>void)=>{
+        if(sender.id!==browser.runtime.id||!message||typeof message!=='object'||!('kind' in message)||message.kind!==EXPLORE_SYNC||!('selection' in message))return;
+        const parsed=exploreSelectionSchema.safeParse(message.selection);
+        if(!parsed.success){respond({ok:false});return;}
+        try {
+          saveExploreSelection(parsed.data,sessionStorage);
+          window.dispatchEvent(new Event(EXPLORE_CHANGED));
+          respond({ok:true});
+        }catch{respond({ok:false});}
+      });
       const apply=(raw:unknown,userInitiated:boolean)=>{
         const value=validatePreferences(raw);if(!value)return false;
         try {

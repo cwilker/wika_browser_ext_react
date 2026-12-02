@@ -1,3 +1,5 @@
+import { exploreSelectionSchema, type ExploreSelection } from '@wika/shared/explore';
+export { shufflePages } from '@wika/shared/explore';
 import { z } from 'zod';
 import {validatePreferences,type FeedPreferences} from './feed-preferences';
 
@@ -8,6 +10,7 @@ export const stumbleStartSchema = z.object({
   sort: z.enum(['top','new','hot']), period:z.enum(['day','week','month','year','all']).optional(), topic: z.string().regex(/^[1-6](,[1-6]){0,5}$/).nullable().optional(),
   untagged: z.enum(['include','exclude']).optional(),
   content: z.enum(['all','hide-adult','adult-only']), cursor: z.string().max(8192).nullable().optional(),
+  selection: exploreSelectionSchema.optional(),
   gesture: z.literal(true),
 });
 export type StumbleStart = z.infer<typeof stumbleStartSchema>;
@@ -22,10 +25,8 @@ export const stumbleActionSchema = z.object({
   preferences:z.custom<FeedPreferences>(value=>Boolean(validatePreferences(value))).optional(),
 });
 export type StumbleAction = z.infer<typeof stumbleActionSchema>['action'];
-export type StumbleSession = {
+export type StumbleSession = ExploreSelection & {
   id: string; sourceTabId: number; sourceUrl: string; genesisHash: string;
-  pages: string[]; position: number; cursor: string | null;
-  sort: 'top' | 'new' | 'hot'; period?: 'day'|'week'|'month'|'year'|'all'; topic: string | null; untagged?: 'include'|'exclude'; content: 'all' | 'hide-adult' | 'adult-only';
   offset?: StumbleOffset;
   collapsed: boolean; expiresAt: number;
 };
@@ -42,10 +43,3 @@ export type StumbleState = {
 export type StumbleResponse = { preferences?:FeedPreferences; state?: StumbleState | null; opened?: boolean; submitted?: boolean; message?: string };
 export const stumbleKey = (tabId: number) => `stumble:${tabId}` as const;
 export const commentPopupKey = (tabId: number) => `commentPopup:${tabId}` as const;
-
-/** Fisher–Yates avoids deterministic URL ordering and visits each page only once. */
-export function shufflePages<T>(pages: T[], random = Math.random): T[] {
-  const result = [...pages];
-  for (let i=result.length-1;i>0;i--) { const j=Math.floor(random()*(i+1)); [result[i],result[j]]=[result[j]!,result[i]!]; }
-  return result;
-}

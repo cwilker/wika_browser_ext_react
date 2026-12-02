@@ -1,7 +1,7 @@
+import { EXPLORE_SYNC, normalizeExploreUrl, exploreSelectionSchema, createExploreSelection, restoreExploreSelection, hasNextExplore, moveExplore, explorePreferences, changeExplorePreferences, type ExploreLoad } from '@wika/shared/explore';
 import { browser, type Browser } from 'wxt/browser';
-import { canonicalPageUrl } from '@wika/core';
 import { WalletError } from '@/shared/errors';
-import { commentPopupKey, shufflePages, stumbleActionSchema, stumbleKey, type StumbleSession, type StumbleStart, type StumbleState, type StumbleResponse } from '@/shared/stumble';
+import { commentPopupKey, stumbleActionSchema, stumbleKey, type StumbleSession, type StumbleStart, type StumbleState, type StumbleResponse } from '@/shared/stumble';
 import { sharedLikeReviewKey,hasReferralTag } from '@/shared/share-link';
 import { getSession, setSessionValue, removeSession, getPrefs, getActivity } from './storage';
 import { discoveryFetch, discoveryOrigin } from './discovery';
@@ -10,13 +10,14 @@ import { chain } from './chain';
 import { discussionPageForTab } from '@/shared/discussion';
 import { tryAutoLike } from './auto-like';
 import {pageReferral} from './referral-cache';
-import {validatePreferences,preferenceFilters,type FeedPreferences} from '@/shared/feed-preferences';
+import {validatePreferences} from '@/shared/feed-preferences';
 import {persistDiscoveryPreferences} from './discovery-preferences';
 
 const LIFE = 45 * 60 * 1000;
 const locks = new Map<number, Promise<unknown>>();
-type Context = { origin?: string; tabId?: number; frameId?: number; url?: string };
-function pageUrl(raw: string) { return canonicalPageUrl(raw.split('#',1)[0]!); }
+const loadExplore: ExploreLoad = filters => discoveryFetch({route:'feed',...filters,cursor:filters.cursor??''}) as ReturnType<ExploreLoad>;
+type Context = { origin?: string; tabId?: number; frameId?: number; url?: string; documentId?: string };
+const pageUrl = normalizeExploreUrl;
 function active(tab: Browser.tabs.Tab, context: Context) {
   if (!tab.active || !tab.url || context.frameId !== 0 || context.url !== tab.url) throw new WalletError('FORBIDDEN','Return to this page to use Wika Explore.');
 }
@@ -37,28 +38,31 @@ async function currentDocument(sender: Browser.runtime.MessageSender, tab: Brows
 export async function startStumble(input: StumbleStart, ctx: Context): Promise<{ ok: true; count: number }> {
   const origin = discoveryOrigin();
   if (ctx.origin !== origin || ctx.tabId === undefined || ctx.frameId !== 0 || !input.gesture) throw new WalletError('FORBIDDEN','Start exploring from Wika Discovery.');
-  const source = await browser.tabs.get(ctx.tabId); active(source,ctx);
+  const source = await browser.tabs.get(ctx.tabId);
+  if(!await currentDocument({url:ctx.url,documentId:ctx.documentId},source))throw new WalletError('FORBIDDEN','Return to Discovery to start exploring.');
+  active(source,{...ctx,url:source.url});
   if (new URL(source.url!).origin !== origin) throw new WalletError('FORBIDDEN','Open Wika Discovery to start.');
   const config = await discoveryFetch({route:'config'}) as {genesisHash?:string};
   if (config.genesisHash !== input.genesisHash) throw new WalletError('INVALID','Discovery changed networks. Refresh it before exploring.');
-  const pages = shufflePages([...new Set(input.pages.map(item=>pageUrl(item.url)))]);
-  const sourceAgain = await browser.tabs.get(ctx.tabId); active(sourceAgain,ctx);
+  const selection = input.selection ? restoreExploreSelection(input.selection,pageUrl) : createExploreSelection({...input,cursor:input.cursor??null,topic:input.topic??null},pageUrl);
+  const sourceAgain = await browser.tabs.get(ctx.tabId);
+  if(!await currentDocument({url:ctx.url,documentId:ctx.documentId},sourceAgain))throw new WalletError('FORBIDDEN','Discovery changed while starting Explore.');
+  active(sourceAgain,{...ctx,url:source.url});
   // Create blank first, save the session, then navigate: content scripts must see
   // the session on their first request. The source stays open for LAN API relay.
   const tab = await browser.tabs.create({windowId:source.windowId,active:false,url:'about:blank'});
   if (tab.id === undefined) throw new WalletError('INTERNAL','Could not open an exploration tab.');
   try {
     await setSessionValue(stumbleKey(tab.id), { id:crypto.randomUUID(), sourceTabId:ctx.tabId, sourceUrl:source.url!,
-      genesisHash:input.genesisHash, pages, position:0, cursor:input.cursor??null,
-      sort:input.sort, period:input.period, topic:input.topic??null, untagged:input.untagged, content:input.content, collapsed:false, expiresAt:Date.now()+LIFE });
-    await browser.tabs.update(tab.id,{url:pages[0],active:true});
+      genesisHash:input.genesisHash, ...selection, collapsed:false, expiresAt:Date.now()+LIFE });
+    await browser.tabs.update(tab.id,{url:selection.pages[selection.position],active:true});
   } catch(error) { await removeSession([stumbleKey(tab.id)]); await browser.tabs.remove(tab.id); throw error; }
-  return {ok:true,count:pages.length};
+  return {ok:true,count:selection.pages.length};
 }
 
 function navigationState(session: StumbleSession, url: string | null): StumbleState {
   return {offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
-    hasMore:session.position+1<session.pages.length||Boolean(session.cursor&&session.pages.length<500),wallet:'unavailable',liked:false,pending:false,unknown:false,review:false,supported:Boolean(url)};
+    hasMore:hasNextExplore(session),wallet:'unavailable',liked:false,pending:false,unknown:false,review:false,supported:Boolean(url)};
 }
 
 async function stateFor(session: StumbleSession, url: string | null, tabId: number): Promise<StumbleState> {
@@ -106,8 +110,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     active(tab,{frameId:sender.frameId,url:tab.url});
     if(!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','Return to this browser window.');
     if(request.action==='settings') {
-      const preferences:FeedPreferences={version:1,topics:session.topic?session.topic.split(',').map(Number):[1,2,3,4,5,6],
-        includeUncategorized:session.untagged?session.untagged==='include':!session.topic,content:session.content};
+      const preferences=explorePreferences(session);
       return {preferences};
     }
     if(request.action==='saveSettings') {
@@ -115,24 +118,16 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       if(!preferences)throw new WalletError('BAD_REQUEST','Choose at least one valid topic.');
       const config=await discoveryFetch({route:'config'}) as {genesisHash?:string};
       if(config.genesisHash!==session.genesisHash)throw new WalletError('INVALID','Discovery changed networks. Return to Discovery to start a new selection.');
-      const filters=preferenceFilters(preferences);
-      const feed=await discoveryFetch({route:'feed',sort:session.sort,period:session.period,topic:filters.topic||null,
-        untagged:filters.untagged,content:filters.content,cursor:''}) as {pages:{url:string}[];nextCursor:string|null};
+      const selection=await changeExplorePreferences(session,preferences,tab.url,loadExplore,pageUrl);
       const [latest,current]=await Promise.all([getSession(stumbleKey(tabId)),browser.tabs.get(tabId)]);
       if(latest?.id!==session.id||current.url!==tab.url||!current.active||!(await browser.windows.get(tab.windowId)).focused)
         throw new WalletError('FORBIDDEN','The page changed while saving. Open settings and try again.');
-      let anchor=session.pages[session.position]!;
-      try{anchor=pageUrl(tab.url);}catch{/* Keep an anchor even on an unsupported landed URL. */}
-      const unique=new Set<string>([anchor]);
-      const pages=feed.pages.flatMap(page=>{try{const url=pageUrl(page.url);if(unique.has(url))return [];unique.add(url);return [url];}catch{return [];}});
-      const history=session.pages.slice(0,session.position);
-      const next:StumbleSession={...session,pages:[...history,anchor,...shufflePages(pages.filter(page=>!history.includes(page)))].slice(0,500),position:history.length,cursor:feed.nextCursor,
-        topic:filters.topic||null,untagged:filters.untagged,content:filters.content,expiresAt:Date.now()+LIFE};
+      const next:StumbleSession={...session,...selection,expiresAt:Date.now()+LIFE};
       await setSessionValue(stumbleKey(tabId),next);
       let sync;
       try{sync=await persistDiscoveryPreferences({...preferences,updatedAt:Date.now()});}
       catch(error){await setSessionValue(stumbleKey(tabId),session);throw error;}
-      const empty=pages.length===0&&!feed.nextCursor;
+      const empty=next.position+1===next.pages.length&&!next.cursor;
       return {state:await stateFor(next,url,tabId),message:empty?'Preferences saved. No pages match yet; change your selection to keep exploring.':
         sync.open&&!sync.synced?'Saved for Explore. Discovery could not save to site storage; allow storage there to sync.':'Preferences saved. Next will use your new selection.'};
     }
@@ -146,30 +141,22 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     }
     if(request.action==='discovery') {
       const source=await browser.tabs.get(session.sourceTabId).catch(()=>null);
-      if(source?.url&&new URL(source.url).origin===discoveryOrigin())await browser.tabs.update(source.id!,{active:true});
+      if(source?.url&&new URL(source.url).origin===discoveryOrigin()) {
+        await browser.tabs.sendMessage(source.id!,{kind:EXPLORE_SYNC,selection:exploreSelectionSchema.parse(session)},{frameId:0}).catch(()=>null);
+        await browser.tabs.update(source.id!,{active:true});
+      }
       else await browser.tabs.create({url:session.sourceUrl,active:true});
       return {};
     }
-    if(request.action==='previous') {
-      if(session.position===0)return {state:await stateFor(session,url,tabId)};
-      session.position--;await setSessionValue(stumbleKey(tabId),session);
-      try {await browser.tabs.update(tabId,{url:session.pages[session.position]});}
-      catch(error){session.position++;await setSessionValue(stumbleKey(tabId),session);throw error;}
-      return {};
-    }
-    if(request.action==='next') {
-      if(session.position+1===session.pages.length&&session.cursor&&session.pages.length<500) {
-        const feed=await discoveryFetch({route:'feed',sort:session.sort,period:session.period,topic:session.topic,untagged:session.untagged,content:session.content,cursor:session.cursor}) as {pages:{url:string}[];nextCursor:string|null};
-        const seen=new Set(session.pages);
-        const more=feed.pages.flatMap(page=>{try{const target=pageUrl(page.url);if(seen.has(target))return [];seen.add(target);return [target];}catch{return [];}});
-        session.pages.push(...shufflePages(more).slice(0,500-session.pages.length));session.cursor=feed.nextCursor;
-      }
+    if(request.action==='previous'||request.action==='next') {
+      const result=await moveExplore(session,request.action,loadExplore,pageUrl);
       const current=await browser.tabs.get(tabId);
-      if(current.url!==tab.url||!current.active||!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','This page changed while loading. Click Next again.');
-      if(session.position+1>=session.pages.length) {await setSessionValue(stumbleKey(tabId),session);return {state:await stateFor(session,url,tabId),message:'You reached the end of this selection. Return to Discovery for a fresh set.'};}
-      session.position++;await setSessionValue(stumbleKey(tabId),session);
-      try {await browser.tabs.update(tabId,{url:session.pages[session.position]});}
-      catch(error){session.position--;await setSessionValue(stumbleKey(tabId),session);throw error;}
+      if(current.url!==tab.url||!current.active||!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','This page changed while loading. Try again.');
+      const next:StumbleSession={...session,...result.selection};
+      await setSessionValue(stumbleKey(tabId),next);
+      if(!result.moved)return {state:await stateFor(next,url,tabId),...(request.action==='next'?{message:'You reached the end of this selection. Return to Discovery for a fresh set.'}:{})};
+      try {await browser.tabs.update(tabId,{url:next.pages[next.position]});}
+      catch(error){await setSessionValue(stumbleKey(tabId),session);throw error;}
       return {};
     }
     if(!url)throw new WalletError('INVALID','This page address is not supported by Wika. You can still explore the next page.');

@@ -273,3 +273,16 @@ it('startup does not mutate expired sessions or expose a replaced document',asyn
  expect(await send('get')).toEqual({state:null});
  expect(await bg.storage.getSession(stumbleKey(target.id!))).toBeUndefined();
 });
+it('hands Discovery history to the optional browser adapter without reshuffling, including after SPA navigation',async()=>{
+ const {bg,source}=await setup();
+ const current=origin+'/?explore=1';await fakeBrowser.tabs.update(source.id!,{url:current,active:true});
+ const frame=vi.spyOn(fakeBrowser.webNavigation,'getFrame').mockResolvedValue({documentId:'source-document',url:current,documentLifecycle:'active'} as never);
+ const selection={pages,position:1,cursor:'next-batch',sort:'new',period:'month',topic:'2,6',untagged:'exclude',content:'hide-adult'};
+ const input={genesisHash:genesis,pages:pages.map(url=>({url})),sort:'new',content:'hide-adult',gesture:true,selection};
+ const before=new Set((await fakeBrowser.tabs.query({})).map(tab=>tab.id));
+ await bg.router.dispatch('dapp.startStumble',input,{trusted:false,origin,tabId:source.id!,frameId:0,url:source.url!,documentId:'source-document'});
+ const target=(await fakeBrowser.tabs.query({})).find(tab=>!before.has(tab.id))!;
+ expect(target.url).toBe(pages[1]);expect(await bg.storage.getSession(stumbleKey(target.id!))).toMatchObject(selection);
+ frame.mockResolvedValueOnce({documentId:'replacement',url:current,documentLifecycle:'active'} as never);
+ await expect(bg.router.dispatch('dapp.startStumble',input,{trusted:false,origin,tabId:source.id!,frameId:0,url:current,documentId:'source-document'})).rejects.toMatchObject({code:'FORBIDDEN'});
+});
