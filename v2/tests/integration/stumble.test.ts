@@ -186,3 +186,36 @@ it('restored personal referrals always open native review even when Discovery au
  const review=await bg.storage.getSession(sharedLikeReviewKey(target.id!));
  expect(new URLSearchParams(review!.search).get('personal')).toBe(token);
 });
+
+it('Previous stops at the first page and Next replays history without fetching or creating tabs',async()=>{
+ const {send,target}=await setup();
+ const first=(await fakeBrowser.tabs.get(target.id!)).url;
+ expect((await send('previous')).state?.position).toBe(1);
+ await send('next');const second=(await fakeBrowser.tabs.get(target.id!)).url;
+ const fetch=vi.mocked(globalThis.fetch);fetch.mockClear();
+ const create=vi.spyOn(fakeBrowser.tabs,'create'),windows=vi.spyOn(fakeBrowser.windows,'create');
+ await send('previous');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(first);
+ expect((await send('get')).state?.position).toBe(1);
+ await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(second);
+ expect((await send('get')).state?.position).toBe(2);
+ expect(fetch).not.toHaveBeenCalled();expect(create).not.toHaveBeenCalled();expect(windows).not.toHaveBeenCalled();
+});
+it('keeps the history cursor when Previous navigation fails',async()=>{
+ const {send,target,bg}=await setup();await send('next');
+ vi.spyOn(fakeBrowser.tabs,'update').mockRejectedValueOnce(Error('navigation failed'));
+ await expect(send('previous')).rejects.toThrow('navigation failed');
+ expect((await bg.storage.getSession(stumbleKey(target.id!)))?.position).toBe(1);
+});
+it('preserves visited pages when Explore preferences change',async()=>{
+ const {send,target,bg}=await setup();
+ const first=(await fakeBrowser.tabs.get(target.id!)).url;
+ await send('next');const second=(await fakeBrowser.tabs.get(target.id!)).url;
+ vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({genesisHash:genesis}));
+ vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({pages:[{url:'https://science.example/new'}],nextCursor:null}));
+ vi.spyOn(fakeBrowser.tabs,'sendMessage').mockResolvedValue({ok:true} as never);
+ await send('saveSettings',{preferences:{version:1,topics:[2],includeUncategorized:true,content:'all'}});
+ expect((await bg.storage.getSession(stumbleKey(target.id!)))?.position).toBe(1);
+ await send('previous');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(first);
+ await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(second);
+ await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe('https://science.example/new');
+});

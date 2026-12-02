@@ -15,7 +15,7 @@ export const stumbleOffsetSchema = z.object({x:z.number().min(0).max(1),y:z.numb
 export type StumbleOffset = z.infer<typeof stumbleOffsetSchema>;
 export const stumbleActionSchema = z.object({
   kind: z.literal(STUMBLE_MESSAGE),
-  action: z.enum(['get','next','collapse','expand','stop','like','comments','discovery','move','settings','saveSettings']),
+  action: z.enum(['get','previous','next','collapse','expand','stop','like','comments','discovery','move','settings','saveSettings']),
   price: z.string().regex(/^\d{1,39}$/).optional(),
   scope: z.string().max(256).optional(),
   offset: stumbleOffsetSchema.optional(),

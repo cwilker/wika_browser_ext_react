@@ -107,7 +107,8 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       try{anchor=pageUrl(tab.url);}catch{/* Keep an anchor even on an unsupported landed URL. */}
       const unique=new Set<string>([anchor]);
       const pages=feed.pages.flatMap(page=>{try{const url=pageUrl(page.url);if(unique.has(url))return [];unique.add(url);return [url];}catch{return [];}});
-      const next:StumbleSession={...session,pages:[anchor,...shufflePages(pages)],position:0,cursor:feed.nextCursor,
+      const history=session.pages.slice(0,session.position);
+      const next:StumbleSession={...session,pages:[...history,anchor,...shufflePages(pages.filter(page=>!history.includes(page)))].slice(0,500),position:history.length,cursor:feed.nextCursor,
         topic:filters.topic||null,untagged:filters.untagged,content:filters.content,expiresAt:Date.now()+LIFE};
       await setSessionValue(stumbleKey(tabId),next);
       let sync;
@@ -129,6 +130,13 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       const source=await browser.tabs.get(session.sourceTabId).catch(()=>null);
       if(source?.url&&new URL(source.url).origin===discoveryOrigin())await browser.tabs.update(source.id!,{active:true});
       else await browser.tabs.create({url:session.sourceUrl,active:true});
+      return {};
+    }
+    if(request.action==='previous') {
+      if(session.position===0)return {state:await stateFor(session,url,tabId)};
+      session.position--;await setSessionValue(stumbleKey(tabId),session);
+      try {await browser.tabs.update(tabId,{url:session.pages[session.position]});}
+      catch(error){session.position++;await setSessionValue(stumbleKey(tabId),session);throw error;}
       return {};
     }
     if(request.action==='next') {
