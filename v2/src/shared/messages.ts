@@ -83,6 +83,7 @@ const prefsPatch = z
   .object({
     selectedAccount: accountId,
     theme: z.enum(['light', 'dark', 'system']),
+    browsingToolbar: z.boolean(),
     autoLockMinutes: z.number().int().min(0).max(24 * 60),
     networkId: z.string().min(1),
     customEndpoints: z.array(z.string()).max(20),

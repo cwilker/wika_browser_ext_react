@@ -124,6 +124,15 @@ export function Settings() {
         <NavRow to="/settings/sites" label="Connected sites" />
         <NavRow to="/settings/password" label="Change password" />
       </Card>
+      <Card>
+        <label className="flex items-center gap-3 text-sm">
+          <input type="checkbox" checked={prefs.browsingToolbar} disabled={update.isPending}
+            onChange={event=>update.mutate({browsingToolbar:event.target.checked})}/>
+          Show floating toolbar while browsing
+        </label>
+        <p className="mt-2 text-xs text-muted">Optional Like and Comments controls on websites. Explore opens its own toolbar with Previous and Next. Closing the toolbar hides it for that tab.</p>
+        {update.error&&<Notice tone="danger">{update.error.message}</Notice>}
+      </Card>
       <AutoLikeSettingsCard />
       <Button
         variant="secondary"

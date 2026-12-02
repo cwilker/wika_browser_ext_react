@@ -25,7 +25,7 @@ export const stumbleOffsetSchema = z.object({x:z.number().min(0).max(1),y:z.numb
 export type StumbleOffset = z.infer<typeof stumbleOffsetSchema>;
 export const stumbleActionSchema = z.object({
   kind: z.literal(STUMBLE_MESSAGE),
-  action: z.enum(['get','peek','previous','next','collapse','expand','stop','like','comments','discovery','move','settings','saveSettings']),
+  action: z.enum(['get','peek','article','wallet','previous','next','collapse','expand','stop','like','comments','discovery','move','settings','saveSettings']),
   price: z.string().regex(/^\d{1,39}$/).optional(),
   scope: z.string().max(256).optional(),
   offset: stumbleOffsetSchema.optional(),
@@ -33,12 +33,14 @@ export const stumbleActionSchema = z.object({
 });
 export type StumbleAction = z.infer<typeof stumbleActionSchema>['action'];
 export type StumbleSession = ExploreSelection & {
-  sourceKind?: 'discovery' | 'playlist';
+  sourceKind?: 'discovery' | 'playlist' | 'browsing';
   id: string; sourceTabId: number; sourceUrl: string; genesisHash: string;
   offset?: StumbleOffset;
   collapsed: boolean; expiresAt: number;
 };
 export type StumbleState = {
+  queued?: boolean;
+  awayFromArticle?: boolean;
   sourceLabel?: string;
   configurable?: boolean;
   initializing?: boolean;

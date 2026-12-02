@@ -336,6 +336,19 @@ history and preferences; the extension supplies the browser adapter and wallet
 security boundary. The source feed remains available. Browsing needs no wallet
 setup or unlock, and helper navigation works with Discovery closed.
 
+Ordinary browsing is **off by default**. Opt in under **Settings → Show floating
+toolbar while browsing** to get Like, Comments and wallet access without a queue.
+The setting takes effect in existing website tabs. Turning it off removes only
+ordinary browsing bars; explicitly launched Explore sessions continue. Close
+hides the toolbar for that tab across navigation until the browser restarts or
+the setting is re-enabled. Restricted browser pages cannot show the toolbar.
+
+Following links in the same Explore tab keeps the queue position and toolbar.
+Its source icon becomes **Back to article** while away from the selected queue
+page; use it to return in place, then the source shortcut is available again.
+Like and Comments always use the current page. Ordinary browsing never inherits
+Discovery automatic-like consent or a referral from a different page.
+
 The independent `dapp.openExplore` API lets HTTPS sites (or HTTP localhost during
 development) launch fixed, ordered playlists with a genuine marked-button click.
 `@wika/core/explore` provides a standalone SDK binding and React-compatible call.

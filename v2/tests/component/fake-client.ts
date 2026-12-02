@@ -49,7 +49,7 @@ export const baseStatus = (patch: Partial<WalletStatus> = {}): WalletStatus => (
       createdAt: 0,
     },
   ],
-  prefs: { theme: 'light', autoLockMinutes: 15, networkId: 'wika-testnet', customEndpoints: [], selectedAccount: 'acc-1' },
+  prefs: { theme: 'light', browsingToolbar:false,autoLockMinutes: 15, networkId: 'wika-testnet', customEndpoints: [], selectedAccount: 'acc-1' },
   legacyCount: 0,
   ...patch,
 });

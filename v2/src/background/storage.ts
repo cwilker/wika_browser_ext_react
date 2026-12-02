@@ -41,6 +41,7 @@ export type SessionSchema = {
   [key: `commentPopup:${number}`]: { tabUrl: string; expiresAt: number };
   popupWorkspace: import('../popup/session').PopupWorkspace;
   popupClosedAt: number;
+  [key: `toolbarDismissed:${number}`]: boolean;
   [key: `popupWorkspace:${string}`]: import('../popup/session').PopupWorkspace;
   [key: `toolbarApproval:${number}`]: { id: string; tabUrl: string; expiresAt: number };
   [key: `sharedLikeReview:${number}`]: { tabUrl: string; search: string; expiresAt: number; scope?: string };
@@ -54,6 +55,7 @@ export const SCHEMA_VERSION = 1;
 export const DEFAULT_PREFS: Prefs = {
   theme: 'system',
   autoLockMinutes: 15,
+  browsingToolbar: false,
   networkId: DEFAULT_NETWORK_ID,
   customEndpoints: [],
 };
@@ -128,4 +130,10 @@ export function onLocalChanged(listener: (keys: string[]) => void): void {
   browser.storage.onChanged.addListener((changes, area) => {
     if (area === 'local') listener(Object.keys(changes));
   });
+}
+
+/** Re-enabling ordinary browsing starts a fresh opt-in for dismissed tabs. */
+export async function clearToolbarDismissals(): Promise<void> {
+  const values=await browser.storage.session.get(null);
+  await removeSession(Object.keys(values).filter((key): key is `toolbarDismissed:${number}`=>/^toolbarDismissed:\d+$/.test(key)));
 }

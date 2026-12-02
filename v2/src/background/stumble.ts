@@ -83,7 +83,7 @@ export async function openExplore(input: OpenExplore, ctx: Context): Promise<{ok
 }
 
 function navigationState(session: StumbleSession, url: string | null): StumbleState {
-  return {sourceLabel:session.sourceKind==='playlist'?'Back to '+new URL(session.sourceUrl).hostname:'Back to Discovery',configurable:session.sourceKind!=='playlist',offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
+  return {queued:session.sourceKind!=='browsing',awayFromArticle:session.sourceKind!=='browsing'&&url!==session.pages[session.position],sourceLabel:session.sourceKind==='playlist'?'Back to '+new URL(session.sourceUrl).hostname:'Back to Discovery',configurable:session.sourceKind!=='playlist'&&session.sourceKind!=='browsing',offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
     hasMore:hasNextExplore(session),wallet:'unavailable',liked:false,pending:false,unknown:false,review:false,supported:Boolean(url)};
 }
 
@@ -103,7 +103,7 @@ async function stateFor(session: StumbleSession, url: string | null, tabId: numb
   try {
     const account=await getAccount(prefs.selectedAccount!);
     await chain.use(prefs.networkId); const api=await chain.ready(4000);
-    if(api.genesisHash.toHex()!==session.genesisHash)return {...local,wallet:'network'};
+    if(session.sourceKind!=='browsing'&&api.genesisHash.toHex()!==session.genesisHash)return {...local,wallet:'network'};
     const view=await api.at(await api.rpc.chain.getFinalizedHead());
     const [mine,price]=await Promise.all([
       view.query.likes!.likes!(account.address,url), view.query.likes!.likePrice!(),
@@ -120,9 +120,25 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
   if(sender.id!==browser.runtime.id||sender.tab?.id===undefined||sender.frameId!==0||!sender.url)throw new WalletError('FORBIDDEN','Invalid exploration context.');
   const tabId=sender.tab.id;
   const run=async():Promise<StumbleResponse>=>{
-    const session=await getSession(stumbleKey(tabId));
-    if(!session||session.expiresAt<Date.now()) {if(session&&request.action!=='peek')await removeSession([stumbleKey(tabId)]);return {state:null};}
+    let session=await getSession(stumbleKey(tabId));
     const tab=await browser.tabs.get(tabId);
+    // Ordinary browsing is strictly opt in. A closed toolbar stays dismissed
+    // for this tab across navigation, rather than reappearing on the next poll.
+    const prefs=await getPrefs();
+    if(session?.sourceKind==='browsing'&&!prefs.browsingToolbar) {
+      await removeSession([stumbleKey(tabId)]);return {state:null};
+    }
+    if(session&&session.sourceKind!=='browsing'&&session.expiresAt<Date.now()) {
+      if(request.action!=='peek')await removeSession([stumbleKey(tabId)]);
+      return {state:null};
+    }
+    if(!session) {
+      if(!['peek','get'].includes(request.action)||!prefs.browsingToolbar||await getSession(`toolbarDismissed:${tabId}`)
+          ||!tab.url||!/^https?:/.test(tab.url)||!await currentDocument(sender,tab))return {state:null};
+      session={id:crypto.randomUUID(),sourceKind:'browsing',sourceTabId:tabId,sourceUrl:tab.url,genesisHash:'',
+        pages:[],position:0,cursor:null,sort:'new',period:'all',topic:null,untagged:'include',content:'all',collapsed:false,expiresAt:Number.MAX_SAFE_INTEGER};
+      await setSessionValue(stumbleKey(tabId),session);
+    }
     // Read current browser URL, never a target supplied by a website. Redirects
     // and manual navigation keep the bar, but likes/comments belong to that URL.
     if(!tab.url||!await currentDocument(sender,tab))return {state:null};
@@ -131,6 +147,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     if(request.action==='get')return {state:await stateFor(session,url,tabId)};
     active(tab,{frameId:sender.frameId,url:tab.url});
     if(!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','Return to this browser window.');
+    if((request.action==='settings'||request.action==='saveSettings'||request.action==='previous'||request.action==='next'||request.action==='article'||request.action==='discovery')&&session.sourceKind==='browsing')throw new WalletError('FORBIDDEN','Ordinary browsing has no Explore queue.');
     if((request.action==='settings'||request.action==='saveSettings')&&session.sourceKind==='playlist')throw new WalletError('FORBIDDEN','This playlist is supplied by its developer and has no Discovery feed settings.');
     if(request.action==='settings') {
       const preferences=explorePreferences(session);
@@ -158,9 +175,17 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       if(!request.offset)throw new WalletError('BAD_REQUEST','Missing Explore position.');
       session.offset=request.offset;await setSessionValue(stumbleKey(tabId),session);return {};
     }
-    if(request.action==='stop') {await removeSession([stumbleKey(tabId),commentPopupKey(tabId)]);return {state:null};}
+    if(request.action==='stop') {await setSessionValue(`toolbarDismissed:${tabId}`,true);await removeSession([stumbleKey(tabId),commentPopupKey(tabId)]);return {state:null};}
     if(request.action==='collapse'||request.action==='expand') {
       session.collapsed=request.action==='collapse';await setSessionValue(stumbleKey(tabId),session);return {state:await stateFor(session,url,tabId)};
+    }
+    if(request.action==='wallet') {
+      await removeSession([commentPopupKey(tabId)]);
+      const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+      return {opened,message:opened?'':'Click the Wika icon in the browser toolbar to open your wallet.'};
+    }
+    if(request.action==='article') {
+      await browser.tabs.update(tabId,{url:session.pages[session.position]});return {};
     }
     if(request.action==='discovery') {
       const source=await browser.tabs.get(session.sourceTabId).catch(()=>null);
@@ -189,16 +214,24 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     // Explore may use Discovery consent only for the exact queued page. Manual
     // navigation, redirects to a different identity and personal referrals review.
     const state=await stateFor(session,url,tabId);
+    let genesisHash=session.genesisHash;
+    if(session.sourceKind==='browsing') {
+      await chain.use(prefs.networkId);
+      const api=await chain.ready(4000);
+      genesisHash=api.genesisHash.toHex();
+      const latest=await getPrefs();
+      if(latest.networkId!==prefs.networkId||latest.selectedAccount!==prefs.selectedAccount)throw new WalletError('FORBIDDEN','The wallet or network changed. Click Like again.');
+    }
     const visiblePersonal=hasReferralTag(tab.url);
-    const personal=(await pageReferral(tabId,url,session.genesisHash)).token??undefined;
+    const personal=(await pageReferral(tabId,url,genesisHash)).token??undefined;
     if(state.pending)return {state,message:state.unknown?'Check Wallet Activity before trying again.':'Like pending.'};
     if(state.liked)return {state};
-    const prefs=await getPrefs();const scope=JSON.stringify([prefs.selectedAccount,prefs.networkId]);
+    const likePrefs=await getPrefs();const scope=JSON.stringify([likePrefs.selectedAccount,likePrefs.networkId]);
     if(request.scope!==undefined&&request.scope!==scope)throw new WalletError('FORBIDDEN','The selected wallet or network changed. Click Like again.');
     const current=await browser.tabs.get(tabId);
     if(current.url!==tab.url||!current.active)throw new WalletError('FORBIDDEN','This page changed. Click Like again.');
     let reason: string | undefined=visiblePersonal&&!personal?'This share link cannot be used here. Review a like without the personal referral.':undefined;
-    const discovery=session.sourceKind==='playlist'?'':discoveryOrigin();
+    const discovery=session.sourceKind==='playlist'||session.sourceKind==='browsing'?'':discoveryOrigin();
     const stillActiveForReview=async()=>{
       const [latestTab,latestSession]=await Promise.all([browser.tabs.get(tabId),getSession(stumbleKey(tabId))]);
       return latestTab.active&&latestTab.url===tab.url&&(await browser.windows.get(tab.windowId)).focused
@@ -211,7 +244,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
         &&activeSession.pages[activeSession.position]===url
         &&JSON.stringify([activePrefs.selectedAccount,activePrefs.networkId])===scope;
     };
-    if(session.sourceKind!=='playlist'&&!personal&&!visiblePersonal&&!state.review&&state.wallet==='ready'&&state.scope===scope&&request.scope===scope&&request.price!==undefined
+    if(session.sourceKind!=='playlist'&&session.sourceKind!=='browsing'&&!personal&&!visiblePersonal&&!state.review&&state.wallet==='ready'&&state.scope===scope&&request.scope===scope&&request.price!==undefined
         &&session.pages[session.position]===url&&new URL(session.sourceUrl).origin===discovery) {
       const automatic=await tryAutoLike({params:{kind:'like',url,count:1,expectedGenesisHash:session.genesisHash},
         tabId,source:discovery+'/',discovery:true,displayedPrice:request.price,stillActive});
@@ -222,7 +255,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     if(JSON.stringify([latest.selectedAccount,latest.networkId])!==scope||!await stillActiveForReview())throw new WalletError('FORBIDDEN','The page or wallet changed. Click Like again.');
     const saved=await getSession(sharedLikeReviewKey(tabId));
     if(!saved||saved.scope!==scope||saved.tabUrl!==tab.url||saved.expiresAt<Date.now()||new URLSearchParams(saved.search).get('url')!==url) {
-      const search=new URLSearchParams({url,genesisHash:session.genesisHash,source:discovery||new URL(session.sourceUrl).origin,reviewId:crypto.randomUUID(),...(personal?{personal}:{}),...(reason?{reason}:{})});
+      const search=new URLSearchParams({url,genesisHash,source:discovery||new URL(session.sourceKind==='browsing'?tab.url:session.sourceUrl).origin,reviewId:crypto.randomUUID(),...(personal?{personal}:{}),...(reason?{reason}:{})});
       await setSessionValue(sharedLikeReviewKey(tabId),{tabUrl:tab.url,scope,search:search.toString(),expiresAt:Date.now()+120000});
     }
     await removeSession([commentPopupKey(tabId)]);

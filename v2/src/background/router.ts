@@ -64,7 +64,7 @@ import {
   resolveApproval,
   revokeSite,
 } from './sites';
-import { getActivity, getSession, getPrefs, getRawLocal, getSites, removeSession, setSessionValue } from './storage';
+import { clearToolbarDismissals, getActivity, getSession, getPrefs, getRawLocal, getSites, removeSession, setSessionValue } from './storage';
 import { estimate, getEntry, submit } from './tx';
 import { changePassword, createVault, lock, unlock, verifyPassword } from './vault';
 
@@ -235,6 +235,13 @@ const handlers: { [T in RequestType]: Handler<T> } = {
   'prefs.update': async (patch) => {
     if (patch.networkId || patch.selectedAccount) invalidateAutoLikeRequests();
     const prefs = await updatePrefs(patch);
+    if (patch.browsingToolbar === true) {
+      await clearToolbarDismissals();
+    }
+    if (patch.browsingToolbar !== undefined) {
+      const tabs=await browser.tabs.query({url:['http://*/*','https://*/*']});
+      await Promise.allSettled(tabs.filter(tab=>tab.id!==undefined).map(tab=>browser.tabs.sendMessage(tab.id!,{kind:'wika-wallet:toolbar-preferences'})));
+    }
     if (patch.networkId) await chain.use(prefs.networkId);
     if (patch.autoLockMinutes !== undefined) await touch(true);
     return prefs;
@@ -564,7 +571,7 @@ export function registerRouter(): void {
   browser.tabs.onRemoved.addListener((tabId) => {
     tabNavigation.delete(tabId);
     cancelToolbarApproval(tabId);
-    void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId)]).catch(() => {});
+    void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId),`toolbarDismissed:${tabId}`]).catch(() => {});
   });
   let openPopups = 0;
   browser.runtime.onConnect.addListener((port) => {

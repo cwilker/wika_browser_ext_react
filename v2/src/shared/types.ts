@@ -20,6 +20,7 @@ export type Prefs = {
   selectedAccount?: AccountId;
   theme: Theme;
   autoLockMinutes: number;
+  browsingToolbar: boolean;
   networkId: string;
   customEndpoints: string[];
 };

@@ -330,3 +330,55 @@ it('generic playlists never inherit Discovery automatic-like consent, even on Di
  const review=await bg.storage.getSession(sharedLikeReviewKey(target.id!));expect(new URLSearchParams(review!.search).get('source')).toBe(origin);
  expect(new URLSearchParams(review!.search).has('host')).toBe(false);
 });
+
+it('keeps the Explore queue while following links and returns to the selected article in place',async()=>{
+ const {bg,target,send}=await setup();
+ const original=(await fakeBrowser.tabs.get(target.id!)).url!;
+ const before=await bg.storage.getSession(stumbleKey(target.id!));
+ await fakeBrowser.tabs.update(target.id!,{url:'https://another-publisher.example/followed-link'});
+ expect((await send('peek')).state).toMatchObject({queued:true,awayFromArticle:true});
+ expect((await send('get')).state).toMatchObject({queued:true,awayFromArticle:true});
+ const create=vi.spyOn(fakeBrowser.tabs,'create');
+ await send('article');
+ expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(original);
+ expect((await send('get')).state?.awayFromArticle).toBe(false);
+ expect(await bg.storage.getSession(stumbleKey(target.id!))).toEqual(before);
+ expect(create).not.toHaveBeenCalled();
+});
+
+it('ordinary browsing defaults off, requires opt in, has no queue and respects closing and disabling',async()=>{
+ const bg=await loadBackground();const module=await import('@/background/stumble');
+ const tab=await fakeBrowser.tabs.create({url:'https://ordinary.example/article',active:true});
+ const send=async(action:string)=>{const current=await fakeBrowser.tabs.get(tab.id!);return module.handleStumble({kind:STUMBLE_MESSAGE,action},{id:fakeBrowser.runtime.id,tab:current,frameId:0,url:current.url});};
+ expect((await bg.storage.getPrefs()).browsingToolbar).toBe(false);
+ expect(await send('peek')).toEqual({state:null});
+ await bg.call('prefs.update',{browsingToolbar:true});
+ const fetch=vi.spyOn(globalThis,'fetch');fetch.mockClear();
+ expect((await send('peek')).state).toMatchObject({queued:false,configurable:false,awayFromArticle:false});
+ expect(fetch).not.toHaveBeenCalled();
+ for(const action of ['previous','next','article','settings','saveSettings','discovery'])await expect(send(action)).rejects.toMatchObject({code:'FORBIDDEN'});
+ await fakeBrowser.tabs.update(tab.id!,{url:'https://new-site.example/other'});
+ expect((await send('get')).state?.queued).toBe(false);
+ await send('comments');expect(await bg.storage.getSession(commentPopupKey(tab.id!))).toMatchObject({tabUrl:'https://new-site.example/other'});
+ await send('stop');
+ await fakeBrowser.tabs.update(tab.id!,{url:'https://new-site.example/again'});
+ expect(await send('peek')).toEqual({state:null});
+ await bg.call('prefs.update',{browsingToolbar:false});await bg.call('prefs.update',{browsingToolbar:true});
+ expect((await send('peek')).state?.queued).toBe(false);
+ await bg.call('prefs.update',{browsingToolbar:false});
+ expect(await send('get')).toEqual({state:null});
+ expect(await bg.storage.getSession(stumbleKey(tab.id!))).toBeUndefined();
+});
+
+it('ordinary browsing uses the selected node network and current URL for manual like review',async()=>{
+ const {bg,target,send,scope}=await setupReadyWallet();
+ await bg.storage.removeSession([stumbleKey(target.id!)]);
+ await bg.call('prefs.update',{browsingToolbar:true});
+ const current='https://ordinary.example/current';await fakeBrowser.tabs.update(target.id!,{url:current});
+ await send('peek');
+ const auto=vi.spyOn(await import('@/background/auto-like'),'tryAutoLike');
+ await send('like',{price:'1000000000000',scope});
+ const review=await bg.storage.getSession(sharedLikeReviewKey(target.id!));const params=new URLSearchParams(review!.search);
+ expect(params.get('url')).toBe(current);expect(params.get('genesisHash')).toBe(genesis);expect(params.get('source')).toBe('https://ordinary.example');
+ expect(auto).not.toHaveBeenCalled();
+});
