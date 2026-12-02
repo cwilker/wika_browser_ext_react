@@ -286,3 +286,47 @@ it('hands Discovery history to the optional browser adapter without reshuffling,
  frame.mockResolvedValueOnce({documentId:'replacement',url:current,documentLifecycle:'active'} as never);
  await expect(bg.router.dispatch('dapp.startStumble',input,{trusted:false,origin,tabId:source.id!,frameId:0,url:current,documentId:'source-document'})).rejects.toMatchObject({code:'FORBIDDEN'});
 });
+it('opens developer playlists in supplied order without Discovery access or wallet grants',async()=>{
+ const bg=await loadBackground();const sourceOrigin='https://developer.test';
+ const source=await fakeBrowser.tabs.create({url:sourceOrigin+'/links',active:true});
+ const context={tabId:source.id!,frameId:0,url:source.url!};
+ const fetch=vi.mocked(globalThis.fetch);fetch.mockClear();
+ await bg.page(sourceOrigin,'dapp.openExplore',{genesisHash:genesis,pages:[{url:pages[0]},{url:pages[1]},{url:pages[0]}],position:1,gesture:true},context);
+ const target=(await fakeBrowser.tabs.query({})).find(tab=>tab.url===pages[1])!;
+ expect(target.url).toBe(pages[1]);
+ expect(await bg.storage.getSession(stumbleKey(target.id!))).toMatchObject({sourceKind:'playlist',pages,position:1,cursor:null});
+ const {handleStumble}=await import('@/background/stumble');
+ const send=async(action:string)=>{const tab=await fakeBrowser.tabs.get(target.id!);return handleStumble({kind:STUMBLE_MESSAGE,action},{id:fakeBrowser.runtime.id,tab,frameId:0,url:tab.url});};
+ expect((await send('get')).state).toMatchObject({wallet:'setup',configurable:false,sourceLabel:'Back to developer.test'});
+ await send('previous');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(pages[0]);
+ await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(pages[1]);
+ await expect(send('settings')).rejects.toMatchObject({code:'FORBIDDEN'});
+ await send('discovery');expect((await fakeBrowser.tabs.get(source.id!)).active).toBe(true);
+ expect(fetch).not.toHaveBeenCalled();expect(await bg.storage.getLocal('sites')).toEqual(undefined);
+});
+it('developer playlists reject insecure origins, unsafe targets, subframes and missing gestures',async()=>{
+ const bg=await loadBackground();const source=await fakeBrowser.tabs.create({url:'http://developer.test/',active:true});
+ const input={genesisHash:genesis,pages:[{url:pages[0]}],gesture:true};
+ const before=(await fakeBrowser.tabs.query({})).length;
+ await expect(bg.page('http://developer.test','dapp.openExplore',input,{tabId:source.id!,frameId:0,url:source.url!})).rejects.toMatchObject({code:'FORBIDDEN'});
+ await fakeBrowser.tabs.update(source.id!,{url:'https://developer.test/',active:true});
+ for(const payload of [{...input,gesture:false},{...input,position:2},{...input,pages:[{url:'javascript:alert(1)'}]}])
+  await expect(bg.page('https://developer.test','dapp.openExplore',payload,{tabId:source.id!,frameId:0,url:'https://developer.test/'})).rejects.toBeDefined();
+ await expect(bg.page('https://developer.test','dapp.openExplore',input,{tabId:source.id!,frameId:1,url:'https://developer.test/'})).rejects.toMatchObject({code:'FORBIDDEN'});
+ expect((await fakeBrowser.tabs.query({})).length).toBe(before);
+ await fakeBrowser.tabs.update(source.id!,{url:'http://localhost:5175/',active:true});
+ await expect(bg.page('http://localhost:5175','dapp.openExplore',input,{tabId:source.id!,frameId:0,url:'http://localhost:5175/'})).resolves.toMatchObject({ok:true});
+});
+it('generic playlists never inherit Discovery automatic-like consent, even on Discovery itself',async()=>{
+ const {bg,source,scope}=await setupReadyWallet();await fakeBrowser.tabs.update(source.id!,{active:true});
+ const input={genesisHash:genesis,pages:[{url:'https://playlist.example/article'}],gesture:true};
+ await bg.page(origin,'dapp.openExplore',input,{tabId:source.id!,frameId:0,url:source.url!});
+ const target=(await fakeBrowser.tabs.query({})).find(tab=>tab.url===input.pages[0]!.url)!;
+ const auto=vi.spyOn(await import('@/background/auto-like'),'tryAutoLike').mockResolvedValue(true);
+ const popup=vi.spyOn(fakeBrowser.action,'openPopup');
+ const {handleStumble}=await import('@/background/stumble');
+ await handleStumble({kind:STUMBLE_MESSAGE,action:'like',price:'1000000000000',scope},{id:fakeBrowser.runtime.id,tab:target,frameId:0,url:target.url});
+ expect(auto).not.toHaveBeenCalled();expect(popup).toHaveBeenCalledOnce();
+ const review=await bg.storage.getSession(sharedLikeReviewKey(target.id!));expect(new URLSearchParams(review!.search).get('source')).toBe(origin);
+ expect(new URLSearchParams(review!.search).has('host')).toBe(false);
+});

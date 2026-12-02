@@ -13,6 +13,13 @@ export const stumbleStartSchema = z.object({
   selection: exploreSelectionSchema.optional(),
   gesture: z.literal(true),
 });
+export const openExploreSchema = z.object({
+  genesisHash:z.string().regex(/^0x[0-9a-f]{64}$/),
+  pages:z.array(z.object({url:z.string().min(1).max(254),title:z.string().max(300).optional()})).min(1).max(200),
+  position:z.number().int().min(0).max(199).optional(),
+  gesture:z.literal(true),
+}).refine(value=>(value.position??0)<value.pages.length,'Invalid starting position');
+export type OpenExplore = z.infer<typeof openExploreSchema>;
 export type StumbleStart = z.infer<typeof stumbleStartSchema>;
 export const stumbleOffsetSchema = z.object({x:z.number().min(0).max(1),y:z.number().min(0).max(1)});
 export type StumbleOffset = z.infer<typeof stumbleOffsetSchema>;
@@ -26,11 +33,14 @@ export const stumbleActionSchema = z.object({
 });
 export type StumbleAction = z.infer<typeof stumbleActionSchema>['action'];
 export type StumbleSession = ExploreSelection & {
+  sourceKind?: 'discovery' | 'playlist';
   id: string; sourceTabId: number; sourceUrl: string; genesisHash: string;
   offset?: StumbleOffset;
   collapsed: boolean; expiresAt: number;
 };
 export type StumbleState = {
+  sourceLabel?: string;
+  configurable?: boolean;
   initializing?: boolean;
   offset?: StumbleOffset;
   collapsed: boolean; position: number; total: number; hasMore: boolean;

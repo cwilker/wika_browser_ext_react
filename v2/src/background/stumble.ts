@@ -1,7 +1,7 @@
-import { EXPLORE_SYNC, normalizeExploreUrl, exploreSelectionSchema, createExploreSelection, restoreExploreSelection, hasNextExplore, moveExplore, explorePreferences, changeExplorePreferences, type ExploreLoad } from '@wika/shared/explore';
+import { normalizeExploreUrl, createExploreSelection, restoreExploreSelection, hasNextExplore, moveExplore, explorePreferences, changeExplorePreferences, type ExploreSelection, type ExploreLoad } from '@wika/shared/explore';
 import { browser, type Browser } from 'wxt/browser';
 import { WalletError } from '@/shared/errors';
-import { commentPopupKey, stumbleActionSchema, stumbleKey, type StumbleSession, type StumbleStart, type StumbleState, type StumbleResponse } from '@/shared/stumble';
+import { commentPopupKey, stumbleActionSchema, stumbleKey, type OpenExplore, type StumbleSession, type StumbleStart, type StumbleState, type StumbleResponse } from '@/shared/stumble';
 import { sharedLikeReviewKey,hasReferralTag } from '@/shared/share-link';
 import { getSession, setSessionValue, removeSession, getPrefs, getActivity } from './storage';
 import { discoveryFetch, discoveryOrigin } from './discovery';
@@ -45,23 +45,45 @@ export async function startStumble(input: StumbleStart, ctx: Context): Promise<{
   const config = await discoveryFetch({route:'config'}) as {genesisHash?:string};
   if (config.genesisHash !== input.genesisHash) throw new WalletError('INVALID','Discovery changed networks. Refresh it before exploring.');
   const selection = input.selection ? restoreExploreSelection(input.selection,pageUrl) : createExploreSelection({...input,cursor:input.cursor??null,topic:input.topic??null},pageUrl);
-  const sourceAgain = await browser.tabs.get(ctx.tabId);
-  if(!await currentDocument({url:ctx.url,documentId:ctx.documentId},sourceAgain))throw new WalletError('FORBIDDEN','Discovery changed while starting Explore.');
+  return openExploreTab(selection,input.genesisHash,ctx,source,'discovery');
+}
+
+async function openExploreTab(selection: ExploreSelection, genesisHash: string, ctx: Context, source: Browser.tabs.Tab, sourceKind:'discovery'|'playlist'): Promise<{ok:true;count:number}> {
+  const sourceAgain = await browser.tabs.get(ctx.tabId!);
+  if(!await currentDocument({url:ctx.url,documentId:ctx.documentId},sourceAgain))throw new WalletError('FORBIDDEN','The source page changed while starting Explore.');
   active(sourceAgain,{...ctx,url:source.url});
   // Create blank first, save the session, then navigate: content scripts must see
   // the session on their first request. The source stays open for LAN API relay.
   const tab = await browser.tabs.create({windowId:source.windowId,active:false,url:'about:blank'});
   if (tab.id === undefined) throw new WalletError('INTERNAL','Could not open an exploration tab.');
   try {
-    await setSessionValue(stumbleKey(tab.id), { id:crypto.randomUUID(), sourceTabId:ctx.tabId, sourceUrl:source.url!,
-      genesisHash:input.genesisHash, ...selection, collapsed:false, expiresAt:Date.now()+LIFE });
+    await setSessionValue(stumbleKey(tab.id), { id:crypto.randomUUID(), sourceTabId:ctx.tabId!, sourceUrl:source.url!,
+      genesisHash, sourceKind, ...selection, collapsed:false, expiresAt:Date.now()+LIFE });
     await browser.tabs.update(tab.id,{url:selection.pages[selection.position],active:true});
   } catch(error) { await removeSession([stumbleKey(tab.id)]); await browser.tabs.remove(tab.id); throw error; }
   return {ok:true,count:selection.pages.length};
 }
 
+/** Optional developer playlist: browsing grants no wallet/site permissions. */
+export async function openExplore(input: OpenExplore, ctx: Context): Promise<{ok:true;count:number}> {
+  if(!ctx.origin||ctx.tabId===undefined||ctx.frameId!==0||!input.gesture)throw new WalletError('FORBIDDEN','Click Explore on the source page.');
+  const origin=new URL(ctx.origin);
+  const local=origin.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(origin.hostname);
+  if(origin.protocol!=='https:'&&!local)throw new WalletError('FORBIDDEN','Explore requires HTTPS or localhost for development.');
+  const source=await browser.tabs.get(ctx.tabId);
+  if(!source.url||new URL(source.url).origin!==ctx.origin||!await currentDocument({url:ctx.url,documentId:ctx.documentId},source))throw new WalletError('FORBIDDEN','Return to the source page to start Explore.');
+  active(source,{...ctx,url:source.url});
+  let selection:ExploreSelection;
+  try {
+    const targets=input.pages.map(page=>pageUrl(page.url));
+    const pages=[...new Set(targets)];
+    selection=restoreExploreSelection({pages,position:pages.indexOf(targets[input.position??0]!),cursor:null,sort:'new',period:'all',topic:null,untagged:'include',content:'all'},pageUrl);
+  }catch{throw new WalletError('BAD_REQUEST','Use valid HTTP or HTTPS page addresses and a valid starting position.');}
+  return openExploreTab(selection,input.genesisHash,ctx,source,'playlist');
+}
+
 function navigationState(session: StumbleSession, url: string | null): StumbleState {
-  return {offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
+  return {sourceLabel:session.sourceKind==='playlist'?'Back to '+new URL(session.sourceUrl).hostname:'Back to Discovery',configurable:session.sourceKind!=='playlist',offset:session.offset,collapsed:session.collapsed, position:session.position+1,total:session.pages.length,
     hasMore:hasNextExplore(session),wallet:'unavailable',liked:false,pending:false,unknown:false,review:false,supported:Boolean(url)};
 }
 
@@ -109,6 +131,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     if(request.action==='get')return {state:await stateFor(session,url,tabId)};
     active(tab,{frameId:sender.frameId,url:tab.url});
     if(!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','Return to this browser window.');
+    if((request.action==='settings'||request.action==='saveSettings')&&session.sourceKind==='playlist')throw new WalletError('FORBIDDEN','This playlist is supplied by its developer and has no Discovery feed settings.');
     if(request.action==='settings') {
       const preferences=explorePreferences(session);
       return {preferences};
@@ -141,10 +164,8 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     }
     if(request.action==='discovery') {
       const source=await browser.tabs.get(session.sourceTabId).catch(()=>null);
-      if(source?.url&&new URL(source.url).origin===discoveryOrigin()) {
-        await browser.tabs.sendMessage(source.id!,{kind:EXPLORE_SYNC,selection:exploreSelectionSchema.parse(session)},{frameId:0}).catch(()=>null);
-        await browser.tabs.update(source.id!,{active:true});
-      }
+      const expectedOrigin=new URL(session.sourceUrl).origin;
+      if(source?.url&&new URL(source.url).origin===expectedOrigin)await browser.tabs.update(source.id!,{active:true});
       else await browser.tabs.create({url:session.sourceUrl,active:true});
       return {};
     }
@@ -154,7 +175,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       if(current.url!==tab.url||!current.active||!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','This page changed while loading. Try again.');
       const next:StumbleSession={...session,...result.selection};
       await setSessionValue(stumbleKey(tabId),next);
-      if(!result.moved)return {state:await stateFor(next,url,tabId),...(request.action==='next'?{message:'You reached the end of this selection. Return to Discovery for a fresh set.'}:{})};
+      if(!result.moved)return {state:await stateFor(next,url,tabId),...(request.action==='next'?{message:session.sourceKind==='playlist'?'You reached the end of this playlist. Return to its source for more pages.':'You reached the end of this selection. Return to Discovery for a fresh set.'}:{})};
       try {await browser.tabs.update(tabId,{url:next.pages[next.position]});}
       catch(error){await setSessionValue(stumbleKey(tabId),session);throw error;}
       return {};
@@ -177,7 +198,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     const current=await browser.tabs.get(tabId);
     if(current.url!==tab.url||!current.active)throw new WalletError('FORBIDDEN','This page changed. Click Like again.');
     let reason: string | undefined=visiblePersonal&&!personal?'This share link cannot be used here. Review a like without the personal referral.':undefined;
-    const discovery=discoveryOrigin();
+    const discovery=session.sourceKind==='playlist'?'':discoveryOrigin();
     const stillActiveForReview=async()=>{
       const [latestTab,latestSession]=await Promise.all([browser.tabs.get(tabId),getSession(stumbleKey(tabId))]);
       return latestTab.active&&latestTab.url===tab.url&&(await browser.windows.get(tab.windowId)).focused
@@ -190,7 +211,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
         &&activeSession.pages[activeSession.position]===url
         &&JSON.stringify([activePrefs.selectedAccount,activePrefs.networkId])===scope;
     };
-    if(!personal&&!visiblePersonal&&!state.review&&state.wallet==='ready'&&state.scope===scope&&request.scope===scope&&request.price!==undefined
+    if(session.sourceKind!=='playlist'&&!personal&&!visiblePersonal&&!state.review&&state.wallet==='ready'&&state.scope===scope&&request.scope===scope&&request.price!==undefined
         &&session.pages[session.position]===url&&new URL(session.sourceUrl).origin===discovery) {
       const automatic=await tryAutoLike({params:{kind:'like',url,count:1,expectedGenesisHash:session.genesisHash},
         tabId,source:discovery+'/',discovery:true,displayedPrice:request.price,stillActive});
@@ -201,7 +222,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     if(JSON.stringify([latest.selectedAccount,latest.networkId])!==scope||!await stillActiveForReview())throw new WalletError('FORBIDDEN','The page or wallet changed. Click Like again.');
     const saved=await getSession(sharedLikeReviewKey(tabId));
     if(!saved||saved.scope!==scope||saved.tabUrl!==tab.url||saved.expiresAt<Date.now()||new URLSearchParams(saved.search).get('url')!==url) {
-      const search=new URLSearchParams({url,genesisHash:session.genesisHash,source:discovery,reviewId:crypto.randomUUID(),...(personal?{personal}:{}),...(reason?{reason}:{})});
+      const search=new URLSearchParams({url,genesisHash:session.genesisHash,source:discovery||new URL(session.sourceUrl).origin,reviewId:crypto.randomUUID(),...(personal?{personal}:{}),...(reason?{reason}:{})});
       await setSessionValue(sharedLikeReviewKey(tabId),{tabUrl:tab.url,scope,search:search.toString(),expiresAt:Date.now()+120000});
     }
     await removeSession([commentPopupKey(tabId)]);

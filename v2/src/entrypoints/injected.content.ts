@@ -65,6 +65,7 @@ export default defineContentScript({
     w.injectedWeb3.wika = {
       // The page world has no extension APIs, so the version is baked in at build time.
       version: import.meta.env.WIKA_VERSION ?? '2',
+      openExplore: (payload: unknown) => send<ResponseMap['dapp.openExplore']>('dapp.openExplore',payload),
       startStumble: (payload: unknown) => send<ResponseMap['dapp.startStumble']>('dapp.startStumble',payload),
       discoveryLikes: (genesisHash: string, urls: string[]) =>
         send<ResponseMap['dapp.discoveryLikes']>('dapp.discoveryLikes', { genesisHash, urls }),

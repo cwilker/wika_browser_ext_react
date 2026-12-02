@@ -329,22 +329,25 @@ and after unlocking. A tab with a preset viewport does not cover this regression
 
 ### Wika Explore
 
-Explore is a Discovery feature. Discovery's **Explore** link opens its own
-browser screen with previews, Previous/Next, comments and preferences; browsing
-works without an extension. `@wika/shared/explore` owns selection, shuffle,
-deduplication, bounded pagination, history and preference changes.
+Discovery's **Explore ↗** directly opens a publisher tab with the floating
+Previous / Next / Like / Comments bar. There is no intermediate website screen.
+`@wika/shared/explore` owns selection, shuffle, deduplication, bounded pagination,
+history and preferences; the extension supplies the browser adapter and wallet
+security boundary. The source feed remains available. Browsing needs no wallet
+setup or unlock, and helper navigation works with Discovery closed.
 
-The optional **Use floating toolbar ↗** button hands that controller's current
-selection and position to this browser adapter without reshuffling. The adapter
-opens one publisher tab and provides the compact Previous / Next / paid Like /
-Comments overlay. It handles browser tab operations, local session storage,
-network transport and wallet security, rather than defining the browsing rules.
-It does not frame or proxy articles. The helper works with Discovery closed;
-returning to an open Discovery tab synchronizes the current selection. Minimize
-persists across article reloads; Close leaves the website open. Browsing needs
-no account or unlock; comments and payments use existing native toolbar flows.
+The independent `dapp.openExplore` API lets HTTPS sites (or HTTP localhost during
+development) launch fixed, ordered playlists with a genuine marked-button click.
+`@wika/core/explore` provides a standalone SDK binding and React-compatible call.
+Generic playlists show their source hostname, have no Discovery-specific feed
+settings, never inherit Discovery automatic signing, grant no account/site
+permissions and do not attribute likes to Discovery by default. Navigation does
+not contact Discovery; comments still use the configured comment service.
+See the [public SDK developer guide](../../wika_plugins_react/docs/floating-toolbar.html).
 
-Only a real top-frame Discovery click can start a session. The isolated bar uses
+Only a real top-frame marked-button click can start a session. Discovery feed
+launches remain restricted to the configured Discovery origin; generic playlist
+launches are separately validated against their own live source document. The isolated bar uses
 a closed shadow root; synthetic website clicks cannot activate its controls.
 Raw exploration actions are not exposed through the dapp provider. Background
 authorization binds every action to its tab and current top-level document.

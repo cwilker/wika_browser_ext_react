@@ -1,4 +1,3 @@
-import {EXPLORE_CHANGED,EXPLORE_SYNC,exploreSelectionSchema,saveExploreSelection} from '@wika/shared/explore';
 import {PREFERENCE_SYNC,PREFERENCE_CHANGED,PREFERENCES_KEY,validatePreferences,readPreferences} from '@/shared/feed-preferences';
 import { jumpInDocument } from '@/shared/quote-document';
 import { QUOTE_JUMP, validPassageQuote } from '@/shared/comment-quote';
@@ -14,16 +13,6 @@ export default defineContentScript({
   main() {
     const discovery=import.meta.env.WXT_DISCOVERY_URL;
     if(window.top===window&&discovery&&location.origin===new URL(discovery).origin) {
-      browser.runtime.onMessage.addListener((message:unknown,sender,respond:(value:unknown)=>void)=>{
-        if(sender.id!==browser.runtime.id||!message||typeof message!=='object'||!('kind' in message)||message.kind!==EXPLORE_SYNC||!('selection' in message))return;
-        const parsed=exploreSelectionSchema.safeParse(message.selection);
-        if(!parsed.success){respond({ok:false});return;}
-        try {
-          saveExploreSelection(parsed.data,sessionStorage);
-          window.dispatchEvent(new Event(EXPLORE_CHANGED));
-          respond({ok:true});
-        }catch{respond({ok:false});}
-      });
       const apply=(raw:unknown,userInitiated:boolean)=>{
         const value=validatePreferences(raw);if(!value)return false;
         try {
@@ -96,9 +85,11 @@ export default defineContentScript({
 
     let likeClick: { url: string; at: number } | undefined;
     let stumbleClick = -Infinity;
+    let exploreClick = -Infinity;
     window.addEventListener('click', event => {
       if (!event.isTrusted) return;
       if(event.composedPath().some(node=>node instanceof HTMLButtonElement&&node.hasAttribute('data-wika-stumble')))stumbleClick=performance.now();
+      if(event.composedPath().some(node=>node instanceof HTMLButtonElement&&node.hasAttribute('data-wika-explore')))exploreClick=performance.now();
       const button = event.composedPath().find(node =>
         node instanceof HTMLButtonElement && node.hasAttribute('data-wika-like'));
       likeClick = button instanceof HTMLButtonElement
@@ -118,6 +109,10 @@ export default defineContentScript({
         reply({ok:false,error:{code:'FORBIDDEN',message:'Click Explore on Wika Discovery to begin.'}});return;
       }
 
+      if(type==='dapp.openExplore'&&(!navigator.userActivation.isActive||window.top!==window||performance.now()-exploreClick>1000)) {
+        reply({ok:false,error:{code:'FORBIDDEN',message:'Click an Explore toolbar button to begin.'}});return;
+      }
+
       if (type === 'dapp.jumpToQuote' && (!navigator.userActivation.isActive || window.top!==window)) {
         reply({ok:false,error:{code:'FORBIDDEN',message:'Click Jump to quote to navigate.'}});return;
       }
@@ -134,6 +129,7 @@ export default defineContentScript({
 
       let request = payload;
       if(type==='dapp.startStumble'&&payload&&typeof payload==='object') {request={...payload,gesture:true};stumbleClick=-Infinity;}
+      if(type==='dapp.openExplore'&&payload&&typeof payload==='object') {request={...payload,gesture:true};exploreClick=-Infinity;}
       if (type === 'dapp.reviewSharedLike' && payload && typeof payload === 'object') {
         const url = (payload as { url?: unknown }).url;
         const eligible = window.top === window && likeClick && likeClick.url === url

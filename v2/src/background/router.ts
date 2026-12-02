@@ -4,7 +4,7 @@ import {PREFERENCE_SYNC} from '@/shared/feed-preferences';
 import {mergeDiscoveryPreferences} from './discovery-preferences';
 import { jumpToQuote } from './quote-navigation';
 import { readDiscussion, quoteComment, submitNativeComment } from './discussion';
-import { handleStumble, startStumble } from './stumble';
+import { handleStumble, startStumble, openExplore } from './stumble';
 import { STUMBLE_MESSAGE, stumbleKey, commentPopupKey } from '@/shared/stumble';
 import { nativePageTags, readPageTags } from './page-tags';
 import { autoLikeStatus, invalidateAutoLikeRequests, tryAutoLike, updateAutoLike } from './auto-like';
@@ -345,6 +345,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
 
   'dapp.enable': ({ appName }, ctx) => dappEnable(requireOrigin(ctx), appName, ctx),
   'dapp.startStumble': (input, ctx) => startStumble(input, ctx),
+  'dapp.openExplore': (input, ctx) => openExplore(input,ctx),
   'dapp.reopenApproval': (_, ctx) => reopenToolbarApproval(requireOrigin(ctx), ctx),
   'dapp.accounts': (_, ctx) => dappAccounts(requireOrigin(ctx)),
   'dapp.discoveryLikes': async ({ genesisHash, urls }, ctx) => {

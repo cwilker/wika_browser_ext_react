@@ -1,5 +1,5 @@
 import { discussionCursor, discussionSort, rankingPeriod, websiteCommentSchema, nativeCommentSchema, commentQuoteSchema, passageQuoteSchema } from './discussion';
-import { stumbleStartSchema } from './stumble';
+import { openExploreSchema, stumbleStartSchema } from './stumble';
 import { SHARE_TOKEN_PATTERN } from './share-link';
 import { z } from 'zod';
 import type { SerializedError } from './errors';
@@ -186,6 +186,7 @@ export const requestSchemas = {
   'dapp.accounts': z.object({}),
   'dapp.reopenApproval': z.object({}),
   'dapp.startStumble': stumbleStartSchema,
+  'dapp.openExplore': openExploreSchema,
   'dapp.discoveryLikes': z.object({ genesisHash: hash, urls: z.array(z.string().min(1).max(2048)).max(50) }),
   'dapp.reviewSharedLike': z.union([
     z.object({ token: z.string().regex(SHARE_TOKEN_PATTERN) }),
@@ -268,6 +269,7 @@ export interface ResponseMap {
   'dapp.accounts': InjectedAccountJson[];
   'dapp.reopenApproval': { pending: boolean; opened: boolean };
   'dapp.startStumble': {ok:true;count:number};
+  'dapp.openExplore': {ok:true;count:number};
   'dapp.discoveryLikes': { status: 'connect' | 'account' | 'network' | 'ready'; liked: string[]; scope?: string; accountName?: string; address?: string; price?: string; decimals?: number; symbol?: string; requests?: { url: string; state: 'review' | 'pending' | 'unknown' | 'finalized' | 'failed'; error?:string }[]; actions?:import('@wika/shared/optimistic').OptimisticAction[] };
   'dapp.reviewSharedLike': { ok: true; opened: boolean; submitted?: boolean };
   'dapp.purchase': {orderRef:string;blockHash:string;txHash:string;eventIndex:number};
@@ -283,7 +285,7 @@ export interface ResponseMap {
 }
 
 /** The only requests a web page (via the content script) may make. */
-export const DAPP_REQUESTS = new Set<RequestType>(['dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
+export const DAPP_REQUESTS = new Set<RequestType>(['dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.openExplore', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
 
 /** Requests whose payloads or responses carry secrets; never logged. */
 export const SECRET_REQUESTS = new Set<RequestType>([
