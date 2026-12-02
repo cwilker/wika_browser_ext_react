@@ -219,3 +219,31 @@ it('preserves visited pages when Explore preferences change',async()=>{
  await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe(second);
  await send('next');expect((await fakeBrowser.tabs.get(target.id!)).url).toBe('https://science.example/new');
 });
+
+it('keeps Explore after same-document hash/history changes and uses the current URL for comments and likes',async()=>{
+ const {bg,target,module}=await setup();await createWalletWithAccount(bg);await bg.call('vault.lock');
+ const original=(await fakeBrowser.tabs.get(target.id!)).url!+'#google_vignette';
+ const current='https://example.org/a?view=updated';
+ await fakeBrowser.tabs.update(target.id!,{url:current,active:true});
+ const frame=vi.spyOn(fakeBrowser.webNavigation,'getFrame').mockResolvedValue({documentId:'same-document',url:current,documentLifecycle:'active'} as never);
+ const send=(action:string)=>module.handleStumble({kind:STUMBLE_MESSAGE,action},{id:fakeBrowser.runtime.id,tab:target,frameId:0,url:original,documentId:'same-document'});
+ expect((await send('get')).state).toBeTruthy();
+ await send('comments');expect(await bg.storage.getSession(commentPopupKey(target.id!))).toMatchObject({tabUrl:current});
+ await send('like');expect(new URLSearchParams((await bg.storage.getSession(sharedLikeReviewKey(target.id!)))!.search).get('url')).toBe(current);
+ expect(frame).toHaveBeenCalledWith({tabId:target.id,frameId:0});
+});
+it('rejects replaced, inactive or unverifiable documents even when the URL is identical',async()=>{
+ const {target,module}=await setup();const tab=await fakeBrowser.tabs.get(target.id!);
+ const sender={id:fakeBrowser.runtime.id,tab,frameId:0,url:tab.url,documentId:'old-document'};
+ const frame=vi.spyOn(fakeBrowser.webNavigation,'getFrame');
+ for(const result of [
+  {documentId:'new-document',url:tab.url,documentLifecycle:'active'},
+  {documentId:'old-document',url:tab.url,documentLifecycle:'cached'},
+  null,
+ ]) {
+  frame.mockResolvedValueOnce(result as never);
+  expect(await module.handleStumble({kind:STUMBLE_MESSAGE,action:'get'},sender)).toEqual({state:null});
+ }
+ frame.mockRejectedValueOnce(Error('Frame is gone'));
+ expect(await module.handleStumble({kind:STUMBLE_MESSAGE,action:'next'},sender)).toEqual({state:null});
+});

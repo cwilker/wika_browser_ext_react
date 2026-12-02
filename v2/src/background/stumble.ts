@@ -21,6 +21,19 @@ function active(tab: Browser.tabs.Tab, context: Context) {
   if (!tab.active || !tab.url || context.frameId !== 0 || context.url !== tab.url) throw new WalletError('FORBIDDEN','Return to this page to use Wika Explore.');
 }
 
+// Chromium can retain the content script's original sender.url after a
+// same-document history/hash change. Bind to the live document instead; a
+// different document must not inherit that authority, even at the same URL.
+async function currentDocument(sender: Browser.runtime.MessageSender, tab: Browser.tabs.Tab): Promise<boolean> {
+  if (!tab.url || tab.id === undefined) return false;
+  if (!sender.documentId) return sender.url === tab.url;
+  try {
+    const frame = await browser.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+    return Boolean(frame && frame.documentId === sender.documentId
+      && (!frame.documentLifecycle || frame.documentLifecycle === 'active'));
+  } catch { return false; }
+}
+
 export async function startStumble(input: StumbleStart, ctx: Context): Promise<{ ok: true; count: number }> {
   const origin = discoveryOrigin();
   if (ctx.origin !== origin || ctx.tabId === undefined || ctx.frameId !== 0 || !input.gesture) throw new WalletError('FORBIDDEN','Start exploring from Wika Discovery.');
@@ -82,10 +95,10 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     const tab=await browser.tabs.get(tabId);
     // Read current browser URL, never a target supplied by a website. Redirects
     // and manual navigation keep the bar, but likes/comments belong to that URL.
-    if(!tab.url||sender.url!==tab.url)return {state:null};
+    if(!tab.url||!await currentDocument(sender,tab))return {state:null};
     const url=discussionPageForTab(tab.url,import.meta.env.WXT_DISCOVERY_URL);
     if(request.action==='get')return {state:await stateFor(session,url,tabId)};
-    active(tab,{frameId:sender.frameId,url:sender.url});
+    active(tab,{frameId:sender.frameId,url:tab.url});
     if(!(await browser.windows.get(tab.windowId)).focused)throw new WalletError('FORBIDDEN','Return to this browser window.');
     if(request.action==='settings') {
       const preferences:FeedPreferences={version:1,topics:session.topic?session.topic.split(',').map(Number):[1,2,3,4,5,6],
