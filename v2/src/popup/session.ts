@@ -6,7 +6,7 @@ const KEY = 'popupWorkspace';
 const CLOSED_AT = 'popupClosedAt';
 const RESUME_MS = 5_000;
 const openedAt = Date.now();
-const screens = ['/home', '/wallet', '/like', '/send', '/claim', '/activity', '/earnings', '/settings', '/settings/network', '/comments'] as const;
+const screens = ['/home', '/wallet', '/like', '/send', '/claim', '/activity', '/earnings', '/settings', '/settings/network', '/comments','/saved'] as const;
 export type ResumeScreen = (typeof screens)[number];
 export type PopupWorkspace = {
   scope: string;

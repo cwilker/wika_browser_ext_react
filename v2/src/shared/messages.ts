@@ -1,3 +1,4 @@
+import {bookmarkInputSchema} from '@wika/shared/bookmarks';
 import { discussionCursor, discussionSort, rankingPeriod, websiteCommentSchema, nativeCommentSchema, commentQuoteSchema, passageQuoteSchema } from './discussion';
 import { openExploreSchema, stumbleStartSchema } from './stumble';
 import { SHARE_TOKEN_PATTERN } from './share-link';
@@ -140,6 +141,12 @@ export const requestSchemas = {
   'account.exportJson': z.object({ id: accountId, password }),
   'account.revealSeed': z.object({ id: accountId, password }),
 
+  'bookmarks.explore':z.object({}),
+  'bookmarks.get':z.object({sync:z.boolean().optional()}),
+  'bookmarks.enable':z.object({}),
+  'bookmarks.set':z.object({item:bookmarkInputSchema,save:z.boolean()}),
+  'bookmarks.revoke':z.object({all:z.boolean().optional()}),
+  'dapp.bookmarks':z.object({action:z.enum(['list','enable','set','revoke']),item:bookmarkInputSchema.optional(),save:z.boolean().optional(),all:z.boolean().optional(),sync:z.boolean().optional()}),
   'prefs.update': prefsPatch,
   'chain.retry': z.object({}),
   'autoLike.status': z.object({}),
@@ -234,6 +241,12 @@ export interface ResponseMap {
   'account.select': null;
   'account.exportJson': { json: unknown };
   'account.revealSeed': { mnemonic: string };
+  'bookmarks.explore': {ok:true;count:number};
+  'bookmarks.get': import('../background/bookmarks').BookmarkResult;
+  'bookmarks.enable': import('../background/bookmarks').BookmarkResult;
+  'bookmarks.set': import('../background/bookmarks').BookmarkResult;
+  'bookmarks.revoke': import('../background/bookmarks').BookmarkResult;
+  'dapp.bookmarks': import('../background/bookmarks').BookmarkResult;
   'prefs.update': Prefs;
   'chain.retry': null;
   'autoLike.status': import('./types').AutoLikeSettings;
@@ -286,10 +299,10 @@ export interface ResponseMap {
 }
 
 /** The only requests a web page (via the content script) may make. */
-export const DAPP_REQUESTS = new Set<RequestType>(['dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.openExplore', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
+export const DAPP_REQUESTS = new Set<RequestType>(['dapp.bookmarks','dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.openExplore', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
 
 /** Requests whose payloads or responses carry secrets; never logged. */
-export const SECRET_REQUESTS = new Set<RequestType>([
+export const SECRET_REQUESTS = new Set<RequestType>(['dapp.bookmarks','bookmarks.set','bookmarks.get','bookmarks.enable','bookmarks.revoke',
   'referral.resolve','referral.forget',
   'share.create',
   'discussion.quote',

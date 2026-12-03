@@ -1,10 +1,11 @@
+import {getBookmarks,enableBookmarks,setBookmark,revokeBookmarks,dappBookmarks} from './bookmarks';
 import {normalizeUrl} from '@/shared/url';
 import {cachedReferral,pageReferral,forgetReferral} from './referral-cache';
 import {PREFERENCE_SYNC} from '@/shared/feed-preferences';
 import {mergeDiscoveryPreferences} from './discovery-preferences';
 import { jumpToQuote } from './quote-navigation';
 import { readDiscussion, quoteComment, submitNativeComment } from './discussion';
-import { handleStumble, startStumble, openExplore } from './stumble';
+import { handleStumble, startStumble, openExplore, exploreSavedBookmarks } from './stumble';
 import { STUMBLE_MESSAGE, stumbleKey, commentPopupKey } from '@/shared/stumble';
 import { nativePageTags, readPageTags } from './page-tags';
 import { autoLikeStatus, invalidateAutoLikeRequests, tryAutoLike, updateAutoLike } from './auto-like';
@@ -232,6 +233,12 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return { mnemonic: await getMnemonic(id) };
   },
 
+  'bookmarks.explore': ()=>exploreSavedBookmarks(),
+  'bookmarks.get': ({sync})=>getBookmarks(sync),
+  'bookmarks.enable': ()=>enableBookmarks(),
+  'bookmarks.set': ({item,save})=>setBookmark(item,save),
+  'bookmarks.revoke': ({all})=>revokeBookmarks(all),
+  'dapp.bookmarks': (input,ctx)=>dappBookmarks(requireOrigin(ctx),input,ctx),
   'prefs.update': async (patch) => {
     if (patch.networkId || patch.selectedAccount) invalidateAutoLikeRequests();
     const prefs = await updatePrefs(patch);
@@ -409,6 +416,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     if (!import.meta.env.DEV) throw new WalletError('FORBIDDEN', 'Debug is only available in development builds');
     const storage = await getRawLocal(null);
     if (storage.vault) storage.vault = '[redacted]';
+    if(storage.bookmarkCaches)storage.bookmarkCaches='[redacted]';
     return { connection: chain.info, messages: [...debugLog], storage } satisfies DebugSnapshot;
   },
 };
@@ -571,7 +579,7 @@ export function registerRouter(): void {
   browser.tabs.onRemoved.addListener((tabId) => {
     tabNavigation.delete(tabId);
     cancelToolbarApproval(tabId);
-    void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId),`toolbarDismissed:${tabId}`]).catch(() => {});
+    void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId),`toolbarDismissed:${tabId}`,`bookmarkPopup:${tabId}`]).catch(() => {});
   });
   let openPopups = 0;
   browser.runtime.onConnect.addListener((port) => {

@@ -17,9 +17,11 @@ export type LegacyRecord = {
 
 export type LocalSchema = {
   schemaVersion: number;
+  bookmarkCaches: Record<string, import('@wika/shared/bookmarks').BookmarkCache>;
+  bookmarkService: Record<string,string>;
   personalReferrals: Record<string, import('./referral-cache').SavedReferral>;
   discoveryContentPreferences: Record<string, import('@/shared/feed-preferences').FeedPreferences>;
-  /** The only secret-bearing record. */
+  /** Wallet signing secrets; bookmark access tokens above authorize only saved pages. */
   vault: Vault;
   accounts: AccountMeta[];
   prefs: Prefs;
@@ -38,6 +40,7 @@ export type SessionSchema = {
   [key: `referralNavigation:${number}`]: import('./referral-cache').ReferralPending;
   selectionComments: import('./selection-comments').SelectionRequest[];
   [key: `stumble:${number}`]: import('@/shared/stumble').StumbleSession;
+  [key: `bookmarkPopup:${number}`]: {tabUrl:string;expiresAt:number};
   [key: `commentPopup:${number}`]: { tabUrl: string; expiresAt: number };
   popupWorkspace: import('../popup/session').PopupWorkspace;
   popupClosedAt: number;
@@ -107,6 +110,7 @@ export async function removePersonalReferralReviews(token:string):Promise<void> 
 export async function restrictSessionAccess(): Promise<void> {
   // Content scripts must never read the session key. TRUSTED_CONTEXTS is the
   // default, but set it explicitly in case a future change loosens it.
+  await browser.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
   await browser.storage.session.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 }
 

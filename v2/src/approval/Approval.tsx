@@ -103,7 +103,7 @@ function SignRequest({ approval }: { approval: Extract<PendingApproval, { kind: 
   if (purchase) title = 'Buy ' + purchase.terms.title;
   if (pageTags) title = 'Update page tags';
   if (approval.kind === 'signRaw') {
-    title = commentUpload ? 'Authorize comment upload' : approval.personalShare ? 'Create Wika share link' : approval.publishingProof ? 'Sign publishing proof' : 'Sign message';
+    title = approval.bookmarkSync ? 'Enable saved-page sync' : commentUpload ? 'Authorize comment upload' : approval.personalShare ? 'Create Wika share link' : approval.publishingProof ? 'Sign publishing proof' : 'Sign message';
   } else if (comment?.action === 'delete') {
     title = 'Delete comment';
   } else if (comment?.action === 'edit') {
@@ -250,6 +250,7 @@ function SignRequest({ approval }: { approval: Extract<PendingApproval, { kind: 
           <>
             <Card>
               <p className="mb-1 text-xs font-semibold text-muted">{approval.text !== null ? 'Message' : 'Data (hex)'}</p>
+              {approval.bookmarkSync && <Notice tone="info">Allow this device to read and change your private saved pages on Discovery for 90 days. Saving pages is free. This permission cannot sign transactions or spend WIKA.</Notice>}
               {approval.publishingProof && <div className="flex flex-col gap-2">
                 <p className="text-sm">Authorize a page-bound publishing proof for this wallet. Publish the resulting tag in the server-delivered HTML head. This signature does not itself claim the page or move WIKA.</p>
                 <StatRow label="Page" value={<span className="break-all text-xs">{approval.publishingProof.page}</span>} />

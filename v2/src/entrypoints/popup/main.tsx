@@ -26,6 +26,8 @@ async function initialRoute(): Promise<{ path: string; approval?: string }> {
     return { path: '/', approval: approval.id };
   }
 
+  const bookmarkIntent=await getSession(`bookmarkPopup:${tab.id}`);
+  if(bookmarkIntent){await removeSession([`bookmarkPopup:${tab.id}`]);if(bookmarkIntent.tabUrl===tab.url&&bookmarkIntent.expiresAt>Date.now())return {path:'/browse-saved'};}
   const selections = await getSession('selectionComments');
   if (selections?.some(request=>request.expiresAt>Date.now())) return {path:'/browse-comments'};
   const key = sharedLikeReviewKey(tab.id);

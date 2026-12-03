@@ -182,6 +182,7 @@ export type PendingApproval =
       data: string;
       /** UTF-8 rendering of data when it decodes cleanly. */
       text: string | null;
+      bookmarkSync?: boolean;
       commentUpload?: { quote?: import('./comment-quote').PassageQuote; text: string; type?: import('./comment-content').CommentType | null; expiresAt: number; genesisHash: string };
       personalShare?: import("@wika/core").PersonalShare;
       publishingProof?: { page: string; genesisHash: string; expiresAt: string; nonce: string };

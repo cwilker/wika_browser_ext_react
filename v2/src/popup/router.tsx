@@ -1,3 +1,4 @@
+import {SavedPages} from './screens/bookmarks';
 import { hostReferralSchema } from '@/shared/messages';
 import {
   createMemoryHistory,
@@ -206,6 +207,12 @@ const txRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
+  route('/browse-saved', function BrowseSaved() {
+    const {data:status}=useStatus();
+    if(status?.state==='locked')return <Screen title="Unlock to save pages" back={false}><UnlockForm /></Screen>;
+    if(status?.state==='none'||!status?.accounts.length)return <Screen title="Saved pages" back={false}>Set up a wallet to sync saved pages.</Screen>;
+    return <Navigate to="/saved" replace />;
+  }),
   route('/browse-comments', function BrowseComments() {
     const {data:status}=useStatus();
     if(status?.state==='locked')return <Screen title="Unlock to open comments" back={false}><UnlockForm /></Screen>;
@@ -222,6 +229,7 @@ const routeTree = rootRoute.addChildren([
   route('/upgrade', Upgrade, ['none', 'unlocked']),
   route('/home', Home, UNLOCKED),
   route('/wallet', Wallet, UNLOCKED),
+  route('/saved',SavedPages,UNLOCKED),
   likeRoute,
   sharedLikeRoute,
   route('/comments', () => <Suspense fallback={<Spinner />}><Comments /></Suspense>, UNLOCKED),

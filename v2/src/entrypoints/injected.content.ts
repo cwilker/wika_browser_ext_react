@@ -28,7 +28,7 @@ export default defineContentScript({
       const id = `${Date.now()}.${++counter}`;
       return new Promise<T>((resolve, reject) => {
         const comment = type === 'dapp.publishComment' || type === 'dapp.purchase' || type === 'dapp.submitComment' || type === 'dapp.submitPageTags';
-        const approval = type === 'dapp.enable' || type === 'dapp.signPayload' || type === 'dapp.signRaw' || type === 'dapp.authorizeCommentUpload';
+        const approval = type === 'dapp.bookmarks' || type === 'dapp.enable' || type === 'dapp.signPayload' || type === 'dapp.signRaw' || type === 'dapp.authorizeCommentUpload';
         const timer = window.setTimeout(() => {
           pending.delete(id);
           reject(new Error(comment ? 'Check Wika Wallet Activity for the comment transaction before trying again.' : approval
@@ -65,6 +65,7 @@ export default defineContentScript({
     w.injectedWeb3.wika = {
       // The page world has no extension APIs, so the version is baked in at build time.
       version: import.meta.env.WIKA_VERSION ?? '2',
+      bookmarks: (payload: unknown) => send<ResponseMap['dapp.bookmarks']>('dapp.bookmarks',payload),
       openExplore: (payload: unknown) => send<ResponseMap['dapp.openExplore']>('dapp.openExplore',payload),
       startStumble: (payload: unknown) => send<ResponseMap['dapp.startStumble']>('dapp.startStumble',payload),
       discoveryLikes: (genesisHash: string, urls: string[]) =>

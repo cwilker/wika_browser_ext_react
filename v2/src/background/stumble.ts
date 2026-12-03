@@ -1,3 +1,4 @@
+import {getBookmarks,cachedBookmarks,setBookmark} from './bookmarks';
 import { normalizeExploreUrl, createExploreSelection, restoreExploreSelection, hasNextExplore, moveExplore, explorePreferences, changeExplorePreferences, type ExploreSelection, type ExploreLoad } from '@wika/shared/explore';
 import { browser, type Browser } from 'wxt/browser';
 import { WalletError } from '@/shared/errors';
@@ -52,16 +53,30 @@ async function openExploreTab(selection: ExploreSelection, genesisHash: string, 
   const sourceAgain = await browser.tabs.get(ctx.tabId!);
   if(!await currentDocument({url:ctx.url,documentId:ctx.documentId},sourceAgain))throw new WalletError('FORBIDDEN','The source page changed while starting Explore.');
   active(sourceAgain,{...ctx,url:source.url});
+  return createExploreTab(selection,genesisHash,ctx.tabId!,source.url!,source.windowId,sourceKind);
+}
+async function createExploreTab(selection:ExploreSelection,genesisHash:string,sourceTabId:number,sourceUrl:string,windowId:number,sourceKind:'discovery'|'playlist'):Promise<{ok:true;count:number}> {
   // Create blank first, save the session, then navigate: content scripts must see
   // the session on their first request. The source stays open for LAN API relay.
-  const tab = await browser.tabs.create({windowId:source.windowId,active:false,url:'about:blank'});
+  const tab = await browser.tabs.create({windowId:windowId,active:false,url:'about:blank'});
   if (tab.id === undefined) throw new WalletError('INTERNAL','Could not open an exploration tab.');
   try {
-    await setSessionValue(stumbleKey(tab.id), { id:crypto.randomUUID(), sourceTabId:ctx.tabId!, sourceUrl:source.url!,
+    await setSessionValue(stumbleKey(tab.id), { id:crypto.randomUUID(), sourceTabId, sourceUrl,
       genesisHash, sourceKind, ...selection, collapsed:false, expiresAt:Date.now()+LIFE });
     await browser.tabs.update(tab.id,{url:selection.pages[selection.position],active:true});
   } catch(error) { await removeSession([stumbleKey(tab.id)]); await browser.tabs.remove(tab.id); throw error; }
   return {ok:true,count:selection.pages.length};
+}
+
+/** Trusted native Saved action: no website-supplied queue or automatic consent. */
+export async function exploreSavedBookmarks(){
+  const saved=await getBookmarks();
+  if(!saved.enabled||!saved.items.length)throw new WalletError('INVALID','Save a page before exploring your list.');
+  const [origin,genesisHash]=JSON.parse(saved.scope) as [string,string];
+  const selection=restoreExploreSelection({pages:saved.items.slice(0,200).map(item=>item.url),position:0,cursor:null,sort:'new',period:'all',topic:null,untagged:'include',content:'all'},pageUrl);
+  const [tab]=await browser.tabs.query({active:true,currentWindow:true});
+  if(!tab)throw new WalletError('INVALID','Open a browser window to explore saved pages.');
+  return createExploreTab(selection,genesisHash,-1,origin+'/?saved=1',tab.windowId,'playlist');
 }
 
 /** Optional developer playlist: browsing grants no wallet/site permissions. */
@@ -89,6 +104,8 @@ function navigationState(session: StumbleSession, url: string | null): StumbleSt
 
 async function stateFor(session: StumbleSession, url: string | null, tabId: number): Promise<StumbleState> {
   const base = navigationState(session,url);
+  const bookmarks=await cachedBookmarks().catch(()=>null);
+  base.saved=Boolean(bookmarks?.items.some(item=>item.url===url));
   if(!url)return base;
   const status=await getStatus();
   if(status.state==='none'||!status.prefs.selectedAccount)return {...base,wallet:'setup'};
@@ -206,6 +223,16 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       return {};
     }
     if(!url)throw new WalletError('INVALID','This page address is not supported by Wika. You can still explore the next page.');
+    if(request.action==='save') {
+      const bookmarks=await getBookmarks();
+      if(bookmarks.enabled) {
+        await setBookmark({url,title:tab.title?.slice(0,300)??''},!bookmarks.items.some(item=>item.url===url));
+        return {state:await stateFor(session,url,tabId),message:'Saved-page change queued for sync.'};
+      }
+      await setSessionValue(`bookmarkPopup:${tabId}`,{tabUrl:tab.url,expiresAt:Date.now()+120000});
+      const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+      return {opened,message:opened?'Enable saved-page sync in Wika Wallet.':'Click the Wika icon to enable saved-page sync.'};
+    }
     if(request.action==='comments') {
       await setSessionValue(commentPopupKey(tabId),{tabUrl:tab.url,expiresAt:Date.now()+120000});
       const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);

@@ -485,3 +485,20 @@ Read-only built-extension check: `CHROME_PATH=/path/to/Chromium node devnet/comm
 Use **https://discover.wikapilot.com** and select **Wika Pilot Testnet** (`wss://rpc.wikapilot.com`). The older Wika Testnet and Local entries are retained; existing wallet/network preferences are preserved. New installations default to the pilot.
 
 Public build: `WXT_DISCOVERY_URL=https://discover.wikapilot.com WXT_DISCOVERY_NODE_URL=wss://rpc.wikapilot.com npm run zip`. The current unpacked build is `.output/chrome-mv3`; the public installer archive is **https://discover.wikapilot.com/download/wika-wallet-chrome.zip**. Extract it and Load unpacked in Chrome Developer mode. Reload an existing unpacked installation after rebuilding. The archive contains code only, no test wallets or keys.
+
+### Wallet-linked saved pages
+
+Page → Save page, Saved in the header, and the floating bookmark button share a
+private server-side reading list with Discovery and mobile. One explicit device
+approval lasts 90 days and authorizes only bookmark reads/edits. Routine saves
+use a limited credential and never sign a transaction. The native Saved screen
+and Discovery's `/?saved=1` list support removal and revocation; Explore saved
+uses a fixed playlist of up to 200 pages.
+
+`window.injectedWeb3.wika.bookmarks({action:'list'|'enable'|'set'|'revoke', ...})`
+is restricted to the configured Discovery top frame and the selected account
+shared with it. It returns views, never tokens. Web enable requests use the
+normal toolbar approval; no detached windows. Local credentials/caches are
+restricted to trusted extension contexts and redacted from debug snapshots.
+Native cache reads do not require a signing-key unlock after device approval.
+See [the coordinated design](../../docs/wallet-bookmarks-spec.html).

@@ -1,3 +1,4 @@
+import {SavePageButton} from './bookmarks';
 import { ActionStatus } from '@/ui/ActionStatus';
 import { discussionPageForTab } from '@/shared/discussion';
 import {usePageReferral} from '../referral';
@@ -98,7 +99,7 @@ export function HomeHeader() {
         <span className="text-sm font-bold">Wika</span>
       </span>
       <NetworkPill />
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-1"><Link to="/saved" aria-label="Saved pages" className="rounded-lg p-1.5 text-sm text-brand-text">Saved</Link>
         <Link
           to="/settings"
           aria-label="Settings"
@@ -189,6 +190,7 @@ function ThisPage({ account }: { account: AccountMeta }) {
         }}>{referral.pending ? 'Checking referral…' : terms ? `Like · ${fmt.amount(terms.price, fmt.decimals)}` : 'Loading price…'}</Button>}
       <Link to="/comments" className="flex min-h-11 items-center justify-center rounded-xl border border-line bg-surface px-3 text-sm font-semibold text-brand-text">Comments</Link>
     </div>
+    <SavePageButton item={{url:page,title:tab.title??''}}/>
     {!liked && <p className="text-xs text-muted">Network fee extra · review the total before approval.</p>}
     {pending && <Link to="/tx/$id" params={{ id: pending.id }} className="text-sm text-brand-text underline">View in Activity</Link>}
     {activity?.find(e => e.accountId === account.id && e.networkId === connection?.networkId && e.params.kind === 'like' && e.params.url === page)?.status === 'failed' && <Notice tone="danger"><ActionStatus state="failed"/> Like failed. Your like was rolled back; check Activity.</Notice>}

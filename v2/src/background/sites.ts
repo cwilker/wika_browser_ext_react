@@ -11,7 +11,7 @@ import { claimPrompt } from './claim-prompt';
 import type { ApiPromise } from '@polkadot/api';
 import { TypeRegistry } from '@polkadot/types';
 import type { SignerPayloadJSON, SignerPayloadRaw } from '@polkadot/types/types';
-import { hexToU8a, isUtf8, stringToHex, u8aToHex, u8aToString, u8aUnwrapBytes, u8aWrapBytes, u8aEq } from '@polkadot/util';
+import { hexToU8a, isUtf8, stringToU8a, stringToHex, u8aToHex, u8aToString, u8aUnwrapBytes, u8aWrapBytes, u8aEq } from '@polkadot/util';
 import { blake2AsHex, decodeAddress } from '@polkadot/util-crypto';
 import { browser } from 'wxt/browser';
 import { WalletError } from '@/shared/errors';
@@ -538,4 +538,17 @@ async function performPurchase(origin:string,order:import('@wika/core').Purchase
    } else if(status.isInvalid||status.isDropped||status.isUsurped||status.isFinalityTimeout)void finish('Purchase status is unknown. Recover this order before trying again.');
   }).then(unsubscribe=>{if(finished)unsubscribe();else stop=unsubscribe;},()=>void finish('Could not confirm purchase. Recover this order before trying again.'));
  });
+}
+
+/** Bookmark-only login uses the normal toolbar approval, never a new window. */
+export async function approveBookmarkAccess(origin:string,accountId:string,message:string,context:SiteContext):Promise<string> {
+  const account=(await grantedAccounts(origin)).find(a=>a.id===accountId);
+  if(!account)throw new WalletError('FORBIDDEN','Connect this wallet to Discovery first.');
+  const toolbar=await toolbarTarget(origin,context);
+  const decision=await requestApproval({id:crypto.randomUUID(),kind:'signRaw',origin,address:account.address,accountName:account.name,
+    data:stringToHex(message),text:message,bookmarkSync:true,createdAt:Date.now()},toolbar);
+  if(!decision.approved)throw new WalletError('REJECTED','Saved-page sync was not approved.');
+  if((await getPrefs()).selectedAccount!==accountId)throw new WalletError('FORBIDDEN','The selected wallet changed. Enable sync again.');
+  await toolbarTarget(origin,context);
+  return u8aToHex((await getPair(accountId)).sign(u8aWrapBytes(stringToU8a(message))));
 }
