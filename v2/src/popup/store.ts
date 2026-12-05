@@ -21,6 +21,7 @@ export const useUi = create<UiState>((set) => ({
   updateWorkspace: (patch) => set((state) => {
     if (!state.workspace) return state;
     const workspace = { ...state.workspace, ...patch };
+    if(Object.hasOwn(patch,'commentPage')&&patch.commentPage!==state.workspace.commentPage&&!Object.hasOwn(patch,'notificationComment'))workspace.notificationComment=undefined;
     if (Object.hasOwn(patch, 'commentDraft')) {
       const drafts = { ...state.workspace.commentDrafts };
       const prior = state.workspace.commentDraft;

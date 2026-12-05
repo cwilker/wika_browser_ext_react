@@ -1,3 +1,7 @@
+import {PublicAuthor} from './profile';
+import {decodeAddress as profileDecode} from '@polkadot/util-crypto';
+import {u8aToHex as profileHex} from '@polkadot/util';
+import {NotificationControls} from './notification-controls';
 import { projectComments, scopedActions, type OptimisticAction } from '@wika/shared/optimistic';
 import { ActionStatus } from '@/ui/ActionStatus';
 import { PassageQuote } from '@/ui/PassageQuote';
@@ -56,8 +60,8 @@ export function Comments() {
   const submissionScope = useRef(0);
   const submitting = useRef(false);
   const fmt = useFormat();
-  const query = useQuery({ queryKey: ['discussion', page, account?.id, connection?.networkId, sort, period],
-    queryFn: () => client.request('discussion.get', { page: page!, sort, period }), enabled: Boolean(page && account), retry: false });
+  const query = useQuery({ queryKey: ['discussion', page, account?.id, connection?.networkId, sort, period,workspace?.notificationComment],
+    queryFn: () => client.request('discussion.get', { page: page!, sort, period,target:workspace?.notificationComment }), enabled: Boolean(page && account), retry: false });
   const refresh = query.refetch;
   const { data: activity } = useTopic('activity', {});
 
@@ -101,7 +105,7 @@ export function Comments() {
   const depths = commentDepths(comments);
   const original = draft?.edit && comments.find(comment => comment.id === draft.edit!.id);
   const unchangedEdit = Boolean(original && original.text === text && (original.type ?? null) === type);
-  const pending = activity?.some(entry => entry.accountId === account?.id && entry.networkId === connection?.networkId && entry.params.kind === 'comment' && ['pending','sending','inBlock','unknown'].includes(entry.status));
+  const pending = Boolean(draft?.submissionId) || activity?.some(entry => entry.accountId === account?.id && entry.networkId === connection?.networkId && entry.params.kind === 'comment' && ['pending','sending','inBlock','unknown'].includes(entry.status));
   const action: NativeCommentAction | null = !account || !page ? null : deleting
     ? {action:'delete',accountId:account.id,page,id:deleting.id,revision:deleting.revision}
     : composing && text.trim() && bytes <= 4096 && !unchangedEdit
@@ -237,7 +241,7 @@ export function Comments() {
     {tab.loading && <p role="status">Reading this tab…</p>}
     {!tab.loading && !page && <Notice>Open a website to read its Wika discussion.</Notice>}
     {page && <>
-      <div className="text-xs text-muted"><p>Discussing the linked page</p><p className="break-all">{page}</p></div>
+      <NotificationControls page={page}/><div className="text-xs text-muted"><p>Discussing the linked page</p><p className="break-all">{page}</p></div>
       <label className="flex flex-col gap-1 text-sm">Thread order<select aria-label="Thread order" className="w-full rounded-lg border border-line bg-surface p-2" value={sort} onChange={event => setSort(event.target.value as typeof sort)}><option value="oldest">Oldest</option><option value="newest">Newest</option><option value="active">Active</option><option value="discussed">Most discussed</option></select></label>
       {sort === 'discussed' && <label className="flex flex-col gap-1 text-sm">Discussion period<select aria-label="Discussion period" className="w-full rounded-lg border border-line bg-surface p-2" value={period} onChange={event => setPeriod(event.target.value as typeof period)}><option value="day">Today · 24 hours</option><option value="week">Week · 7 days</option><option value="month">Month · 30 days</option><option value="year">Year · 365 days</option><option value="all">All time</option></select></label>}
       {(sort === 'active' || sort === 'discussed') && <p className="text-xs text-muted">Ranked by replies from other wallets. Activity is not endorsement.</p>}
@@ -260,7 +264,7 @@ export function Comments() {
       <ol className="flex flex-col gap-4" aria-label="Page discussion">
         {comments.map(comment => <li key={comment.id} id={`comment-${comment.id}`} tabIndex={-1} style={{ marginLeft: (depths.get(comment.id) ?? 0) * 10 }} className="min-w-0 border-l-2 border-line pl-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <a href={fullUrl ? new URL('/profile?' + new URLSearchParams({ address: comment.author }), fullUrl).href : undefined} target="_blank" rel="noreferrer" title={comment.author} className="font-semibold text-brand-text">{account && isAuthor(comment.author, account.address) ? 'You' : shortAddress(comment.author)}</a>
+            <Link to="/people" search={{address:comment.author}} title={comment.author} className="font-semibold text-brand-text"><PublicAuthor account={profileHex(profileDecode(comment.author))} fallback={account && isAuthor(comment.author, account.address) ? 'You' : shortAddress(comment.author)}/></Link>
             {comment.localAction && <ActionStatus state={comment.localAction.status}/>}
             <time dateTime={comment.publishedAt} className="text-muted">{date.format(new Date(comment.publishedAt))}</time>
             {comment.revision !== '1' && comment.status === 'active' && <span className="text-muted">Edited</span>}
@@ -269,7 +273,7 @@ export function Comments() {
           {comment.parentId && <p className="mt-1 text-xs text-muted">Reply to <a className="text-brand-text underline" href={comments.some(row => row.id === comment.parentId) ? `#comment-${comment.parentId}` : fullUrl ? fullUrl.split('#')[0] + '&comment=' + comment.parentId + '#discussion' : undefined} target={comments.some(row => row.id === comment.parentId) ? undefined : '_blank'} rel="noreferrer">comment #{comment.parentId}</a></p>}
           {comment.status === 'active' && <>
             {comment.quote && <PassageQuote quote={comment.quote} jump />}
-            <Text text={comment.text ?? ''} />
+            <Text text={comment.text ?? ''} /><NotificationControls page={page} root={comment.id}/>
             <div className="flex flex-wrap gap-1">
               {(!comment.localAction || comment.localAction.status === 'finalized') && loaded?.canPublish && <Button variant="ghost" disabled={busy || pending} onClick={() => begin({ page, text: '', type: null, reply: { id: comment.id, author: comment.author } })}>Reply</Button>}
               {(!comment.localAction || comment.localAction.status === 'finalized') && account && isAuthor(comment.author, account.address) && <>

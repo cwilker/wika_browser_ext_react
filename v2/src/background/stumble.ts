@@ -1,3 +1,5 @@
+import {openWalletPopup} from './wallet-display';
+import {bookmarksInCollection} from '@wika/shared/bookmarks';
 import {getBookmarks,cachedBookmarks,setBookmark} from './bookmarks';
 import { normalizeExploreUrl, createExploreSelection, restoreExploreSelection, hasNextExplore, moveExplore, explorePreferences, changeExplorePreferences, type ExploreSelection, type ExploreLoad } from '@wika/shared/explore';
 import { browser, type Browser } from 'wxt/browser';
@@ -69,11 +71,12 @@ async function createExploreTab(selection:ExploreSelection,genesisHash:string,so
 }
 
 /** Trusted native Saved action: no website-supplied queue or automatic consent. */
-export async function exploreSavedBookmarks(){
+export async function exploreSavedBookmarks(collectionId='all'){
   const saved=await getBookmarks();
-  if(!saved.enabled||!saved.items.length)throw new WalletError('INVALID','Save a page before exploring your list.');
+  const items=bookmarksInCollection(saved.items,collectionId);
+  if(!saved.enabled||!items.length)throw new WalletError('INVALID','Save a page before exploring your list.');
   const [origin,genesisHash]=JSON.parse(saved.scope) as [string,string];
-  const selection=restoreExploreSelection({pages:saved.items.slice(0,200).map(item=>item.url),position:0,cursor:null,sort:'new',period:'all',topic:null,untagged:'include',content:'all'},pageUrl);
+  const selection=restoreExploreSelection({pages:items.slice(0,200).map(item=>item.url),position:0,cursor:null,sort:'new',period:'all',topic:null,untagged:'include',content:'all'},pageUrl);
   const [tab]=await browser.tabs.query({active:true,currentWindow:true});
   if(!tab)throw new WalletError('INVALID','Open a browser window to explore saved pages.');
   return createExploreTab(selection,genesisHash,-1,origin+'/?saved=1',tab.windowId,'playlist');
@@ -198,7 +201,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     }
     if(request.action==='wallet') {
       await removeSession([commentPopupKey(tabId)]);
-      const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+      const opened=await openWalletPopup({windowId:tab.windowId,tabId:tab.id}).then(()=>true).catch(()=>false);
       return {opened,message:opened?'':'Click the Wika icon in the browser toolbar to open your wallet.'};
     }
     if(request.action==='article') {
@@ -225,17 +228,14 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
     if(!url)throw new WalletError('INVALID','This page address is not supported by Wika. You can still explore the next page.');
     if(request.action==='save') {
       const bookmarks=await getBookmarks();
-      if(bookmarks.enabled) {
-        await setBookmark({url,title:tab.title?.slice(0,300)??''},!bookmarks.items.some(item=>item.url===url));
-        return {state:await stateFor(session,url,tabId),message:'Saved-page change queued for sync.'};
-      }
+      if(bookmarks.enabled&&!bookmarks.items.some(item=>item.url===url))await setBookmark({url,title:tab.title?.slice(0,300)??''},true);
       await setSessionValue(`bookmarkPopup:${tabId}`,{tabUrl:tab.url,expiresAt:Date.now()+120000});
-      const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
-      return {opened,message:opened?'Enable saved-page sync in Wika Wallet.':'Click the Wika icon to enable saved-page sync.'};
+      const opened=await openWalletPopup({windowId:tab.windowId,tabId:tab.id}).then(()=>true).catch(()=>false);
+      return {opened,message:opened?'Choose a collection in Wika Wallet.':'Click the Wika icon to choose a collection.'};
     }
     if(request.action==='comments') {
       await setSessionValue(commentPopupKey(tabId),{tabUrl:tab.url,expiresAt:Date.now()+120000});
-      const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+      const opened=await openWalletPopup({windowId:tab.windowId,tabId:tab.id}).then(()=>true).catch(()=>false);
       return {opened,message:opened?'':'Click the Wika icon in the browser toolbar to open comments.'};
     }
     // Explore may use Discovery consent only for the exact queued page. Manual
@@ -286,7 +286,7 @@ export async function handleStumble(raw: unknown, sender: Browser.runtime.Messag
       await setSessionValue(sharedLikeReviewKey(tabId),{tabUrl:tab.url,scope,search:search.toString(),expiresAt:Date.now()+120000});
     }
     await removeSession([commentPopupKey(tabId)]);
-    const opened=await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+    const opened=await openWalletPopup({windowId:tab.windowId,tabId:tab.id}).then(()=>true).catch(()=>false);
     return {opened,message:opened?'Review the like in Wika Wallet.':'Click the Wika icon in the browser toolbar to review this like.'};
   };
   // Read-only startup can paint the toolbar without waiting behind a previous

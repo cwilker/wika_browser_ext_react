@@ -1,3 +1,4 @@
+import {WebsiteRequest} from './screens/website';
 import {SavedPages} from './screens/bookmarks';
 import { hostReferralSchema } from '@/shared/messages';
 import {
@@ -11,13 +12,13 @@ import {
   useLocation,
   useNavigate,
 } from '@tanstack/react-router';
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import type { VaultState, WalletStatus } from '@/shared/types';
 import { Spinner } from '@/ui/components';
 import { useStatus } from '@/ui/hooks';
 import { useTheme } from '@/ui/theme';
-import { Accounts } from './screens/accounts';
+const Accounts=lazy(()=>import('./screens/accounts').then(m=>({default:m.Accounts})));
 import { Activity, Like, Send, TxStatusScreen } from './screens/actions';
 import { Earnings } from './screens/earnings';
 import { BottomNav } from './navigation';
@@ -30,6 +31,9 @@ import { useUi } from './store';
 import { readWorkspace, resumableScreen } from './session';
 import { SHARE_TOKEN_PATTERN } from '@/shared/share-link';
 
+const lazyNotifications=lazy(()=>import('./screens/notifications'));
+
+const Subscriptions = lazy(() => import('./screens/subscriptions').then(module => ({default:module.Subscriptions})));
 const Comments = lazy(() => import('./screens/comments').then(module => ({ default: module.Comments })));
 const NativeClaim = lazy(() => import('./screens/claims').then(module => ({ default: module.NativeClaim })));
 
@@ -56,6 +60,8 @@ function Root() {
   const matches = useMatches();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const [draftStorageError,setDraftStorageError]=useState('');
+  useEffect(()=>{const changed=(event:Event)=>setDraftStorageError((event as CustomEvent<string>).detail);window.addEventListener('wika-draft-storage',changed);return()=>window.removeEventListener('wika-draft-storage',changed);},[]);
   const workspace = useUi((s) => s.workspace);
   const hydrateWorkspace = useUi((s) => s.hydrateWorkspace);
   const updateWorkspace = useUi((s) => s.updateWorkspace);
@@ -76,7 +82,7 @@ function Root() {
       return;
     }
     let current = true;
-    void readWorkspace(scope).then((saved) => { if (current) hydrateWorkspace(saved); });
+    void readWorkspace(scope).then((saved) => { if (current) hydrateWorkspace(saved); }).catch((error:unknown)=>{if(current){setDraftStorageError(error instanceof Error?error.message:'Saved drafts are unavailable.');hydrateWorkspace({scope});}});
     return () => { current = false; };
   }, [scope, hydrateWorkspace]);
 
@@ -95,6 +101,7 @@ function Root() {
 
   return (
     <div className="wallet-shell flex flex-col overflow-hidden bg-bg font-sans text-fg">
+      {draftStorageError&&<p role="alert" className="shrink-0 p-3 text-sm text-danger">{draftStorageError}</p>}
       {status && allowed && workspaceReady ? (
         <><div className="min-h-0 flex-1"><Outlet key={scope ?? status.state} /></div>{status.state === 'unlocked' && status.accounts.length > 0 && <BottomNav />}</>
       ) : (
@@ -206,12 +213,20 @@ const txRoute = createRoute({
   },
 });
 
+const LazyFollows=lazy(()=>import('./screens/follows').then(m=>({default:m.Follows})));
+const peopleRoute=createRoute({getParentRoute:()=>rootRoute,path:'/people',validateSearch:(search:Record<string,unknown>)=>({address:typeof search.address==='string'?search.address:undefined}),component:()=> <Suspense fallback={<Spinner/>}><LazyFollows/></Suspense>,staticData:{gate:UNLOCKED}});
+const FindProfile=lazy(()=>import('./screens/find-profile').then(m=>({default:m.FindProfile})));
+const LazyProfile=lazy(()=>import('./screens/profile').then(m=>({default:m.Profile})));
+const profileRoute=createRoute({getParentRoute:()=>rootRoute,path:'/profile',validateSearch:z.object({address:z.string().regex(/^0x[0-9a-f]{64}$/).optional()}),component:()=> <Suspense fallback={<Spinner/>}><LazyProfile/></Suspense>,staticData:{gate:UNLOCKED}});
 const routeTree = rootRoute.addChildren([
+  peopleRoute,
+  profileRoute,
+  route('/website-request',WebsiteRequest),
   route('/browse-saved', function BrowseSaved() {
     const {data:status}=useStatus();
     if(status?.state==='locked')return <Screen title="Unlock to save pages" back={false}><UnlockForm /></Screen>;
     if(status?.state==='none'||!status?.accounts.length)return <Screen title="Saved pages" back={false}>Set up a wallet to sync saved pages.</Screen>;
-    return <Navigate to="/saved" replace />;
+    return <SavedPages autoSave />;
   }),
   route('/browse-comments', function BrowseComments() {
     const {data:status}=useStatus();
@@ -229,6 +244,8 @@ const routeTree = rootRoute.addChildren([
   route('/upgrade', Upgrade, ['none', 'unlocked']),
   route('/home', Home, UNLOCKED),
   route('/wallet', Wallet, UNLOCKED),
+  route('/subscriptions',() => <Suspense fallback={<Spinner />}><Subscriptions /></Suspense>,UNLOCKED),
+  route('/notifications',function NotificationRoute(){const C=lazyNotifications;return <Suspense fallback={<p>Loading inbox…</p>}><C/></Suspense>;},UNLOCKED),
   route('/saved',SavedPages,UNLOCKED),
   likeRoute,
   sharedLikeRoute,
@@ -238,7 +255,8 @@ const routeTree = rootRoute.addChildren([
   txRoute,
   route('/activity', Activity, UNLOCKED),
   route('/earnings', Earnings, UNLOCKED),
-  route('/accounts', Accounts, UNLOCKED),
+  route('/find-profile',()=> <Suspense fallback={<Spinner/>}><FindProfile/></Suspense>,UNLOCKED),
+  route('/accounts',()=> <Suspense fallback={<Spinner/>}><Accounts/></Suspense>,UNLOCKED),
   route('/settings', Settings, UNLOCKED),
   route('/settings/network', NetworkSettings, UNLOCKED),
   route('/settings/sites', ConnectedSites, UNLOCKED),

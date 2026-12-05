@@ -1,3 +1,4 @@
+vi.mock('@/ui/client',()=>({client:{request:vi.fn(async()=>null)}}));
 import {expect,it,vi} from 'vitest';
 import {fakeBrowser} from 'wxt/testing/fake-browser';
 import {captureSelection} from '@/background/selection-comments';
@@ -5,7 +6,7 @@ import {getSession,setLocal,setSessionValue} from '@/background/storage';
 import {readWorkspace} from '@/popup/session';
 const page='https://example.com/article',scope=JSON.stringify(['writer','testnet']);
 async function capture(){
- await setLocal({prefs:{theme:'system',networkId:'testnet',selectedAccount:'writer',customEndpoints:[],browsingToolbar:false,autoLockMinutes:15}});
+ await setLocal({prefs:{theme:'system',networkId:'testnet',selectedAccount:'writer',customEndpoints:[],browsingToolbar:false,showSidebar:false,autoLockMinutes:15}});
  await captureSelection({pageUrl:page,selectionText:'Some selected source text.',frameId:0},{id:4,url:page,windowId:1});
 }
 it('captures a bounded account/network-scoped request without creating any window or tab',async()=>{

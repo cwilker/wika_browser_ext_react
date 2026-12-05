@@ -114,3 +114,7 @@ html.toolbar-popup .wallet-shell {
 .dark { --control-line: #71839a; }
 .wallet-shell input:not([type=checkbox]), .wallet-shell select, .wallet-shell textarea,
 .wallet-shell button.border, .wallet-shell a.border { border-color: var(--control-line); }
+
+/* The opt-in browser panel fills its host and survives focus/tab changes. */
+html.side-panel,html.side-panel body,html.side-panel #root{width:100%;height:100%;max-width:none;}
+html.side-panel .wallet-shell{height:100dvh;width:100%;}

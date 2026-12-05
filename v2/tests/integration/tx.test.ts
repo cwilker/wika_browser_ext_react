@@ -33,6 +33,8 @@ function createApi(opts: { free?: bigint } = {}) {
   const extrinsic = {
     hash: { toHex: () => '0xtxhash' },
     paymentInfo: vi.fn(async () => ({ partialFee: n(5) })),
+    signAsync:vi.fn(async()=>undefined),
+    send:vi.fn(async(cb:(r:unknown)=>void)=>{await hooks.beforeSend?.();callback=cb;return unsub;}),
     signAndSend: vi.fn(async (_pair: unknown, cb: (r: unknown) => void) => {
       await hooks.beforeSend?.();
       callback = cb;
@@ -215,7 +217,7 @@ describe('tx.estimate', () => {
 });
 
 describe('activity', () => {
-  it('is capped at 200 entries, newest first', async () => {
+  it('caps confirmed cache at 200 while preserving unresolved signing records, newest first', async () => {
     const mock = createApi({ free: 10n ** 18n });
     const { account } = await setup(mock.api);
     const old = Array.from({ length: 200 }, (_, i) => ({
@@ -232,9 +234,9 @@ describe('activity', () => {
     await bg.storage.setLocal({ activity: old.reverse() });
     const entry = await bg.call<ActivityEntry>('tx.submit', { accountId: account.id, params: { kind: 'claim', url: 'https://a.com' } });
     const list = await activity();
-    expect(list).toHaveLength(200);
+    expect(list).toHaveLength(201);
     expect(list[0]!.id).toBe(entry.id);
-    expect(list.at(-1)!.id).toBe('old-1');
+    expect(list.at(-1)!.id).toBe('old-0');
   });
 
   it('tx.status returns one entry', async () => {
@@ -357,4 +359,33 @@ describe('comment activity', () => {
     });
     expect(stop).toHaveBeenCalledOnce();
   });
+});
+
+describe('public website transaction recovery',()=>{
+ it('persists the signed identity before sending and keeps a dropped outcome unknown',async()=>{
+  const mock=createApi(),{account}=await setup(mock.api),{submit}=await import('@/background/tx');
+  const id=crypto.randomUUID(),now=Date.now();
+  await bg.storage.setLocal({websiteOperations:{version:1,records:[{id,intentId:crypto.randomUUID(),origin:'https://blog.example',digest:'fixture',createdAt:now,updatedAt:now,state:'submitting',revision:1,tabId:1,tabUrl:'https://blog.example/',recoveryRequired:true}]}});
+  mock.beforeSend=async()=>{expect((await activity())[0]).toMatchObject({id,txHash:'0xtxhash'});expect((await bg.storage.getLocal('websiteOperations'))?.records[0]?.recovery).toMatchObject({id,txHash:'0xtxhash'});};
+  await submit(account.id,{kind:'like',url:'https://example.org',count:1},id,{maxFee:'5',expectedCost:'10'});
+  expect(mock.extrinsic.signAndSend).not.toHaveBeenCalled();expect(mock.extrinsic.signAsync).toHaveBeenCalledOnce();
+  await mock.emit(status('Dropped'));expect((await activity())[0]).toMatchObject({id,status:'unknown'});expect(mock.extrinsic.send).toHaveBeenCalledOnce();
+ });
+ it('waits for finality before reporting an included dispatch failure',async()=>{
+  const mock=createApi(),{account}=await setup(mock.api),{submit}=await import('@/background/tx');
+  await submit(account.id,{kind:'like',url:'https://example.org',count:1},crypto.randomUUID());
+  const dispatchError={isModule:true,asModule:{},toString:()=>'Module'};
+  await mock.emit(status('InBlock'),{dispatchError});expect((await activity())[0]?.status).toBe('inBlock');
+  await mock.emit(status('Finalized'),{dispatchError});expect((await activity())[0]?.status).toBe('failed');
+ });
+ it('never treats a lost broadcast reply as proof that a signed transaction failed',async()=>{
+  const mock=createApi(),{account}=await setup(mock.api),{submit}=await import('@/background/tx');mock.extrinsic.send.mockRejectedValueOnce(Error('Socket closed'));
+  const result=await submit(account.id,{kind:'like',url:'https://example.org',count:1},crypto.randomUUID());
+  expect(result.status).toBe('unknown');expect(result.txHash).toBe('0xtxhash');expect(mock.extrinsic.send).toHaveBeenCalledOnce();
+ });
+ it('refuses increased economic terms before signing',async()=>{
+  const mock=createApi(),{account}=await setup(mock.api),{submit}=await import('@/background/tx');
+  await expect(submit(account.id,{kind:'like',url:'https://example.org',count:1},crypto.randomUUID(),{maxFee:'4',expectedCost:'10'})).rejects.toThrow('increased');
+  expect(await activity()).toEqual([]);expect(mock.extrinsic.signAsync).not.toHaveBeenCalled();expect(mock.extrinsic.send).not.toHaveBeenCalled();
+ });
 });

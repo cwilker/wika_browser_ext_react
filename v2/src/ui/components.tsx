@@ -160,7 +160,7 @@ export function ConfirmDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface p-5 text-fg shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-sm max-h-[calc(100dvh-32px)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface p-5 text-fg shadow-xl">
           <Dialog.Title className="mb-3 text-base font-semibold">{title}</Dialog.Title>
           <Dialog.Description asChild>
             <div className="flex flex-col gap-3 text-sm">{children}</div>

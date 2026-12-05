@@ -39,6 +39,7 @@ export type DiscussionComment = z.infer<typeof discussionSchema>['comments'][num
 export type NativeDiscussion = z.infer<typeof discussionSchema> & { page: string; genesisHash: string; fullUrl: string };
 
 export type CommentDraft = {
+  submissionId?: string;
   page: string; text: string; type: CommentType | null; quote?: PassageQuote | null;
   reply?: { id: string; author: string };
   edit?: { id: string; revision: string };

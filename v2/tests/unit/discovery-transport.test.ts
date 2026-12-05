@@ -44,3 +44,11 @@ it('preserves Hot and Top periods through Explore continuation and ranked discus
   expect(Object.fromEntries(params)).toEqual({url:'https://example.org/',sort:'discussed',period:'week',after:'eyJzY29yZSI6IjEifQ'});
   expect(discoveryFetchSchema.safeParse({...feed,period:'century'}).success).toBe(false);
 });
+
+it('limits profile search relay to the public people endpoint with literal bounded input',()=>{
+ const input=discoveryFetchSchema.parse({route:'people',q:'A & B'});
+ const {path,init}=discoveryRequest(input),url=new URL(path,'https://discover.test');
+ expect(url.pathname).toBe('/api/search');expect(url.searchParams.get('kind')).toBe('people');expect(url.searchParams.get('q')).toBe('A & B');expect(init.credentials).toBe('omit');
+ expect(discoveryFetchSchema.safeParse({route:'people',q:'x'.repeat(121)}).success).toBe(false);
+ expect(discoveryFetchSchema.safeParse({route:'people',q:''}).success).toBe(false);
+});

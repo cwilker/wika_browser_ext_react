@@ -1,3 +1,4 @@
+import {persistCurrentWorkspace} from './workspaces';
 import { commentUploadMessage, COMMENT_UPLOAD_AUTH_MS } from "@wika/shared/protocol/comment-upload";
 import type { ApiPromise } from '@polkadot/api';
 import { blake2AsHex, decodeAddress } from '@polkadot/util-crypto';
@@ -31,10 +32,10 @@ async function context() {
   return { api, networkId: prefs.networkId, endpoint: chain.info.endpoint, genesisHash: api.genesisHash.toHex() };
 }
 
-export async function readDiscussion(rawPage: string, after?: string, sort?: 'oldest'|'newest'|'active'|'discussed', period?: 'day'|'week'|'month'|'year'|'all'): Promise<NativeDiscussion> {
+export async function readDiscussion(rawPage: string, after?: string, sort?: 'oldest'|'newest'|'active'|'discussed', period?: 'day'|'week'|'month'|'year'|'all',target?:string): Promise<NativeDiscussion> {
   const page = canonicalPageUrl(rawPage);
   const { api, genesisHash, networkId } = await context();
-  const result = discussionSchema.parse(await discoveryFetch({ route: 'discussion', page, after, sort, period }));
+  const result = discussionSchema.parse(await discoveryFetch({ route: 'discussion', page, after, sort, period,target }));
   if (!result.enabled) { result.comments = []; result.nextCursor = null; result.canPublish = false; }
   const view = await api.at(await api.rpc.chain.getFinalizedHead());
   if (result.enabled && (!view.query.comments?.comments || !view.query.comments.revisions)) throw new WalletError('INVALID', 'Comments are unavailable on this network.');
@@ -118,7 +119,7 @@ export async function quoteComment(input: NativeCommentAction): Promise<CommentQ
 // Serializes native submissions for an account/network, including approval races
 // from two extension views. Watcher state is persisted before broadcasting.
 const active = new Set<string>();
-export async function submitNativeComment(input: NativeCommentAction, approved: CommentQuote) {
+export async function submitNativeComment(input: NativeCommentAction, approved: CommentQuote, operationId?:string) {
   const key = input.accountId + ':' + approved.genesisHash;
   if (active.has(key)) throw new WalletError('INVALID', 'A comment transaction is already being submitted. Check Activity.');
   active.add(key);
@@ -150,7 +151,7 @@ export async function submitNativeComment(input: NativeCommentAction, approved: 
     await assertContext(api, networkId, quote);
     await tx.signAsync(pair, { nonce: -1, era: 64 });
     await assertContext(api, networkId, quote);
-    const receipt = await watchCommentTransaction({ api, tx, account, networkId, endpoint, fee: quote.fee, comment, optimistic: {
+    const receipt = await watchCommentTransaction({ operationId, api, tx, account, networkId, endpoint, fee: quote.fee, comment, optimistic: {
       author:account.address, network:quote.genesisHash, page:canonicalPageUrl(input.page), kind:input.action,
       ...(input.action === 'delete' ? {} : {text:input.text,type:input.type,quote:input.quote ?? undefined}),
       ...(input.action === 'publish' ? {parentId:input.parent} : {commentId:input.id,revision:(BigInt(input.revision)+(input.action === 'edit'?1n:0n)).toString()})
@@ -166,6 +167,7 @@ export async function submitNativeComment(input: NativeCommentAction, approved: 
         await setSessionValue(storageKey, { ...workspace, commentDraft: workspace.commentDraft?.page === input.page ? undefined : workspace.commentDraft, commentDrafts: drafts });
       }
     }
+    await persistCurrentWorkspace(scope).catch(()=>{}); // A storage failure cannot turn a confirmed payment into a failed submission.
     return receipt;
   } finally { active.delete(key); }
 }

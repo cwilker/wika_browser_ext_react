@@ -91,9 +91,9 @@ export default defineContentScript({
       if(event.composedPath().some(node=>node instanceof HTMLButtonElement&&node.hasAttribute('data-wika-stumble')))stumbleClick=performance.now();
       if(event.composedPath().some(node=>node instanceof HTMLButtonElement&&node.hasAttribute('data-wika-explore')))exploreClick=performance.now();
       const button = event.composedPath().find(node =>
-        node instanceof HTMLButtonElement && node.hasAttribute('data-wika-like'));
+        node instanceof HTMLButtonElement && (node.hasAttribute('data-wika-like')||node.getAttribute('data-wika-action')==='like'));
       likeClick = button instanceof HTMLButtonElement
-        ? { url: button.getAttribute('data-wika-like')!, at: performance.now() }
+        ? { url: button.getAttribute('data-wika-like')??button.getAttribute('data-wika-url')??location.href.split('#')[0]!, at: performance.now() }
         : undefined;
     }, { capture: true });
 
@@ -105,6 +105,13 @@ export default defineContentScript({
       const reply = (response: Omit<ContentResponse, 'source' | 'id'>) =>
         window.postMessage({ source: CONTENT_SOURCE, id, ...response } satisfies ContentResponse, window.location.origin);
 
+      if(type==='dapp.websiteRequest'||type==='dapp.websiteConnect'){
+        try{if(new TextEncoder().encode(JSON.stringify(payload)).length>24000)throw Error('Too large');}
+        catch{reply({ok:false,error:{code:'BAD_REQUEST',message:'This Wika website request is too large or malformed.',data:{websiteCode:'INVALID_REQUEST',submission:'not-accepted'}}});return;}
+      }
+      if((type==='dapp.websiteRequest'||type==='dapp.websiteConnect')&&(!navigator.userActivation.isActive||window.top!==window)){
+        reply({ok:false,error:{code:'FORBIDDEN',message:'Click a Wika action in the active website tab.',data:{websiteCode:'GESTURE_REQUIRED',submission:'not-accepted'}}});return;
+      }
       if(type==='dapp.startStumble'&&(!navigator.userActivation.isActive||window.top!==window||performance.now()-stumbleClick>1000)) {
         reply({ok:false,error:{code:'FORBIDDEN',message:'Click Explore on Wika Discovery to begin.'}});return;
       }
@@ -138,15 +145,17 @@ export default defineContentScript({
         request = { ...payload, likeClick: Boolean(eligible) };
       }
 
-      browser.runtime
-        .sendMessage({ kind: 'req', id, type, payload: request })
+      const publicLike=type==='dapp.websiteRequest'&&payload&&typeof payload==='object'&&'action' in payload?payload.action as {kind?:string;url?:string}:undefined;
+      const websiteLikeClick=Boolean(publicLike?.kind==='like'&&likeClick&&likeClick.url===publicLike.url&&performance.now()-likeClick.at<1000);
+      if(type==='dapp.websiteRequest')likeClick=undefined;
+      Promise.resolve().then(() => browser.runtime.sendMessage({ kind: 'req', id, type, payload: request,websiteLikeClick }))
         .then((res: ServerMessage | undefined) => {
           if (!res || res.kind !== 'res') reply({ ok: false, error: { code: 'INTERNAL', message: 'No response' } });
           else if (res.ok) reply({ ok: true, data: res.data });
-          else reply({ ok: false, error: { code: res.error.code, message: res.error.message } });
+          else reply({ ok: false, error: { code: res.error.code, message: res.error.message,data:res.error.data } });
         })
-        .catch((err: unknown) =>
-          reply({ ok: false, error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } }),
+        .catch((_err: unknown) =>
+          reply({ ok: false, error: { code: 'BRIDGE_DISCONNECTED', message: 'Wika Wallet disconnected. Reconnect or refresh this page. Check Activity before retrying a payment or comment.' } }),
         );
     });
   },

@@ -57,7 +57,7 @@ export async function storeAccount(
     createdAt: Date.now(),
   };
   // Secret first: a crash between the two writes leaves an orphan secret, never a key-less account.
-  await updateVault((draft) => ({ accounts: { ...draft.accounts, [meta.id]: secret } }));
+  await updateVault((draft) => ({ ...draft,accounts: { ...draft.accounts, [meta.id]: secret } }));
   const prefs = await getPrefs();
   await setLocal({ accounts: [...accounts, meta], prefs: { ...prefs, selectedAccount: meta.id } });
   return meta;
@@ -90,7 +90,8 @@ export async function forgetAccount(id: AccountId): Promise<void> {
   await getAccount(id);
   await updateVault((draft) => {
     const { [id]: _removed, ...rest } = draft.accounts;
-    return { accounts: rest };
+    const items=Object.fromEntries(Object.entries(draft.workspaces?.items??{}).filter(([scope])=>{try{return JSON.parse(scope)[0]!==id;}catch{return false;}}));
+    return { ...draft,accounts: rest,selectionDrafts:draft.selectionDrafts?.filter(request=>{try{return JSON.parse(request.scope)[0]!==id;}catch{return false;}}),...(draft.workspaces?.version===1?{workspaces:{...draft.workspaces,items}}:{}) };
   });
   const [accounts, prefs, sites] = await Promise.all([getAccounts(), getPrefs(), getSites()]);
   const remaining = accounts.filter((a) => a.id !== id);

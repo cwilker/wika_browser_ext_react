@@ -1,3 +1,7 @@
+import {openWalletPopup} from './wallet-display';
+import {genericIntent,observeGeneric} from './generic-activity';
+import {patch as patchActivity} from './tx';
+import {recordSignedBilling} from './billing-activity';
 import {quoteComment, submitNativeComment} from './discussion';
 import { commentUploadMessage, COMMENT_UPLOAD_DOMAIN, COMMENT_UPLOAD_AUTH_MS } from "@wika/shared/protocol/comment-upload";
 import { encodeCommentContent, type CommentType } from '@/shared/comment-content';
@@ -33,7 +37,7 @@ import { sharedLikeReviewKey } from '@/shared/share-link';
 
 type Decision = { approved: boolean; accounts?: string[] };
 type ToolbarTarget = { tabId: number; windowId: number; url: string };
-type SiteContext = { tabId?: number; frameId?: number };
+type SiteContext = { tabId?: number; frameId?: number; operationId?:string; publicWebsite?:boolean; documentId?:string; url?:string };
 type Pending = { approval: PendingApproval; resolve: (d: Decision) => void;
   toolbar: ToolbarTarget; expiry?: ReturnType<typeof setTimeout> };
 
@@ -52,13 +56,17 @@ async function toolbarTarget(origin: string, context: SiteContext): Promise<Tool
   if (!tab.active || !tab.url || new URL(tab.url).origin !== origin) {
     throw new WalletError('FORBIDDEN', 'Return to the requesting tab to use Wika Wallet.');
   }
+  if(context.operationId||context.publicWebsite){
+    const frame=await browser.webNavigation.getFrame({tabId:context.tabId,frameId:0});
+    if(!context.documentId||tab.url!==context.url||frame?.documentId!==context.documentId)throw new WalletError('FORBIDDEN','Return to the requesting document and review this action again.');
+  }
   return { tabId: context.tabId, windowId: tab.windowId, url: tab.url };
 }
 
 async function openToolbarApproval(toolbar: ToolbarTarget): Promise<boolean> {
   const tab = await browser.tabs.get(toolbar.tabId).catch(() => undefined);
   if (!tab?.active || tab.url !== toolbar.url) return false;
-  return browser.action.openPopup({ windowId: toolbar.windowId }).then(() => true, () => false);
+  return openWalletPopup({ windowId: toolbar.windowId,tabId:toolbar.tabId }).then(() => true, () => false);
 }
 
 export async function reopenToolbarApproval(origin: string, context: SiteContext): Promise<{ pending: boolean; opened: boolean }> {
@@ -133,19 +141,20 @@ async function grantedAccountFor(origin: string, address: string): Promise<Accou
   return account;
 }
 
-export async function dappEnable(origin: string, appName: string, context: SiteContext = {}): Promise<{ ok: true }> {
-  if ((await getSites())[origin]) return { ok: true };
+export async function dappEnable(origin: string, appName: string, context: SiteContext = {}, personalLikes=false): Promise<{ ok: true }> {
+  if ((await getSites())[origin] && (!personalLikes || (await getSites())[origin]?.personalLikes)) return { ok: true };
   if ((await getAccounts()).length === 0) throw new WalletError('REJECTED', 'Wika Wallet has no accounts yet');
   const decision = await requestApproval({
     id: crypto.randomUUID(),
     kind: 'enable',
+    personalLikes,
     origin,
     appName,
     createdAt: Date.now(),
   }, await toolbarTarget(origin, context));
   if (!decision.approved || !decision.accounts?.length) throw new WalletError('REJECTED', 'Connection rejected');
   const sites = await getSites();
-  await setLocal({ sites: { ...sites, [origin]: { accounts: decision.accounts, grantedAt: Date.now() } } });
+  await setLocal({ sites: { ...sites, [origin]: { accounts: decision.accounts, grantedAt: Date.now(),personalLikes } } });
   return { ok: true };
 }
 
@@ -256,7 +265,7 @@ export function dappSignPayload(origin: string, payload: SignerPayloadJSON, cont
 /** One explicit approval covers staging the exact body and its publishing transaction. */
 export async function dappPublishComment(origin:string, request:ParsedPayload<'dapp.publishComment'>, context:SiteContext) {
   const configured = import.meta.env.WXT_DISCOVERY_URL;
-  if (!configured || origin !== new URL(configured).origin) throw new WalletError('FORBIDDEN','Comment publishing is only available on Wika Discovery.');
+  if (!context.publicWebsite && (!configured || origin !== new URL(configured).origin)) throw new WalletError('FORBIDDEN','Comment publishing is only available on Wika Discovery.');
   const toolbar = await toolbarTarget(origin,context);
   const account = await grantedAccountFor(origin,request.action.address);
   const {address: _address,...content} = request.action;
@@ -264,6 +273,7 @@ export async function dappPublishComment(origin:string, request:ParsedPayload<'d
   const quote = await quoteComment(input);
   if (quote.genesisHash !== request.genesisHash) throw new WalletError('INVALID','Switch to the Discovery comment network and try again.');
   const networkId = chain.info.networkId;
+  await toolbarTarget(origin,context);
   const comment = input.action === 'delete' ? {action:'delete' as const,id:input.id,revision:input.revision} : {
     ...(input.action === 'publish' ? {action:'publish' as const,page:input.page,parent:input.parent} : {action:'edit' as const,id:input.id,revision:input.revision}),
     bodyHash:blake2AsHex(new TextEncoder().encode(encodeCommentContent(input.text,input.type,input.quote)),256),charge:quote.charge,recipient:quote.recipient ?? '',
@@ -274,8 +284,9 @@ export async function dappPublishComment(origin:string, request:ParsedPayload<'d
     comment,nativeComment:input,createdAt:Date.now()},toolbar);
   if (!decision.approved) throw new WalletError('REJECTED','Comment approval rejected');
   await grantedAccountFor(origin,account.address);
+  await toolbarTarget(origin,context);
   if ((await getPrefs()).networkId !== networkId) throw new WalletError('INVALID','Network changed. Review the comment again.');
-  return submitNativeComment(input,quote);
+  return submitNativeComment(input,quote,context.operationId);
 }
 
 export async function dappSubmitComment(origin: string, payload: SignerPayloadJSON, context: SiteContext, preview?: import('@/shared/messages').ParsedPayload<'dapp.submitComment'>['preview']): Promise<ResponseMap['dapp.submitComment']> {
@@ -323,7 +334,21 @@ async function reviewPayload(origin: string, payload: SignerPayloadJSON, context
     await getPageEconomics(api! as unknown as Parameters<typeof getPageEconomics>[0], personal.terms.target, personal.blockHash), personal.economics);
   if(referral?.quote.economics) economics=paymentApproval(referral.envelope.payload.targetPage,await getPageEconomics(api! as unknown as Parameters<typeof getPageEconomics>[0],referral.envelope.payload.targetPage),referral.quote.economics);
   if (!call) throw new WalletError('INVALID', 'Unable to decode this transaction on the connected chain.');
-  if(call.section==='purchases') throw new WalletError('INVALID','Use the Wika checkout API to review complete purchase terms.');
+  if(call.section==='follows') {
+    if(!genesisMatches||!['follow','unfollow'].includes(call.method))throw new WalletError('INVALID','Unsupported follow operation.');
+    const decoded=api!.registry.createType('Call',payload.method);
+    call.args={Wallet:decoded.args[0]!.toString(),Action:call.method==='follow'?'Follow wallet':'Unfollow wallet',Privacy:'This relationship and its history are public. Notifications stay separate.'};
+  }
+  if(call.section==='purchases') {
+    if(!api||!genesisMatches||String(api.runtimeVersion.specVersion)!==String(BigInt(payload.specVersion)))throw new WalletError('INVALID','Refresh the billing network before approving.');
+    const decoded=api.registry.createType('Call',payload.method);
+    if(decoded.method==='authorizeSubscription') {
+      const [merchant,amount,terms,first,interval,retry,max]=decoded.args;
+      const price=BigInt(amount!.toString()),seconds=Number(interval!.toString()),count=Number(max!.toString());
+      call.args={Merchant:merchant!.toString(),'Each payment':formatAmount(price,chain.info.decimals,chain.info.symbol),'Maximum total':formatAmount(price*BigInt(count),chain.info.decimals,chain.info.symbol),'Payment limit':String(count),'Every':`${seconds} seconds`,'First payment':new Date(Number(first!.toString())*1000).toLocaleString(),'Last cycle ends':new Date((Number(first!.toString())+seconds*count)*1000).toLocaleString(),'Retry window':`${retry!.toString()} seconds`,'Terms fingerprint':terms!.toString(),'Permission':'Allows merchant charges while this wallet is locked. Cancel in Settings → Subscriptions. Merchant pays renewal fees.'};
+    }else if(decoded.method==='cancelSubscription')call.args={Subscription:decoded.args[0]!.toString(),Effect:'Stop future payments after confirmation. Keep already-paid access.'};
+    else throw new WalletError('INVALID','Use the Wika checkout API to review complete purchase terms.');
+  }
   const comment = api && genesisMatches ? commentApproval(api, payload) : undefined;
   const pageTags = submission === 'pageTags' && api ? await pageTagsApproval(api, payload) : undefined;
   if (submission === 'comment' && !comment) throw new WalletError('INVALID', 'Expected a comment transaction on this network.');
@@ -364,6 +389,14 @@ async function reviewPayload(origin: string, payload: SignerPayloadJSON, context
   }
 
   if (pageTags) await pageTagsApproval(api!, payload);
+  if(call.section==='purchases') {
+    if(!api||api!==await currentApi()||BigInt(api.runtimeVersion.specVersion.toString())!==BigInt(payload.specVersion))throw new WalletError('INVALID','Billing network changed. Review again.');
+    if(call.method==='authorizeSubscription') {
+      const original=api.registry.createType('Call',payload.method),firstDue=Number(original.args[3]!.toString());
+      const now=Math.floor(Number((await api.query.timestamp!.now!()).toString())/1000);
+      if(now+12>=firstDue)throw new WalletError('INVALID','This billing review expired. Return to the merchant and review a new start time.');
+    }
+  }
   const pair = await getPair(account.id);
   if(economics) {
     const current=await currentApi();
@@ -384,8 +417,21 @@ async function reviewPayload(origin: string, payload: SignerPayloadJSON, context
     requireHostContext(referral.envelope.payload.sourcePage,context,tab.url);
     if (api?.genesisHash.toHex() !== payload.genesisHash) throw new WalletError('FORBIDDEN', 'Chain changed before signing.');
   }
-  const { signature } = registry.createType('ExtrinsicPayload', payload, { version: payload.version }).sign(pair);
+  let genericId:string|undefined;
+  if(!submission){
+    if(!api||!genesisMatches||api!==await currentApi()||chain.info.networkId!==networkId||chain.info.endpoint!==endpoint||BigInt(api.runtimeVersion.specVersion.toString())!==BigInt(payload.specVersion))throw new WalletError('INVALID','Network changed. Review this transaction again.');
+    genericId=await genericIntent(api,account,origin,payload.method,`${call.section}.${call.method}`,String(payload.nonce),fee);
+  }
+  let signature:import('@/shared/types').Hex;
+  try{signature=registry.createType('ExtrinsicPayload', payload, { version: payload.version }).sign(pair).signature as import('@/shared/types').Hex;}
+  catch(error){if(genericId)await patchActivity(genericId,{status:'failed',error:'Signing failed before a signature was returned.'});throw error;}
+  if(genericId&&api&&call.section!=='purchases'){const tx=api.tx(api.registry.createType('Call',payload.method));tx.addSignature(payload.address,signature,payload);await patchActivity(genericId,{txHash:tx.hash.toHex() as import('@/shared/types').Hex});void observeGeneric(api,genericId);}
   const id = ++signId;
+  if(api&&call.section==='purchases'){
+    const tx=api.tx(api.registry.createType('Call',payload.method));tx.addSignature(payload.address,signature,payload);
+    const args=api.registry.createType('Call',payload.method).args;
+    await recordSignedBilling(api,account,tx.hash.toHex() as import('@/shared/types').Hex,{kind:'billing',action:call.method==='authorizeSubscription'?'authorize':'cancel',genesisHash:api.genesisHash.toHex(),...(call.method==='cancelSubscription'?{mandateId:args[0]!.toString()}:{merchant:args[0]!.toString(),amount:args[1]!.toString()})},fee,true,genericId);
+  }
   if (!submission || (!comment && !pageTags) || !api) return { id, signature };
   if (api !== await currentApi() || chain.info.networkId !== networkId ||
       BigInt(api.runtimeVersion.specVersion.toString()) !== BigInt(payload.specVersion)) {
@@ -502,17 +548,19 @@ async function performPurchase(origin:string,order:import('@wika/core').Purchase
  const fee=quote.partialFee.toString();
  const networkId=chain.info.networkId,endpoint=chain.info.endpoint;
  const version=api.runtimeVersion.specVersion.toString();
+ await toolbarTarget(origin,context);
  const decision=await requestApproval({id:crypto.randomUUID(),kind:'signPayload',origin,address:account.address,accountName:account.name,
   call:{section:'purchases',method:'purchase',args:{merchant:order.merchant,amount:formatAmount(BigInt(order.amount),chain.info.decimals,chain.info.symbol),order:order.orderRef}},
   networkName:chain.info.networkName,networkId,fee,raw:{method:tx.method.toHex(),genesisHash:order.genesisHash,specVersion:version,nonce:'automatic',tip:'0'},genesisMatches:true,purchase:order,createdAt:Date.now()},toolbar);
  if(!decision.approved) throw new WalletError('REJECTED','Purchase rejected');
  const tab=await browser.tabs.get(toolbar.tabId);
  if(!tab.active||tab.url!==toolbar.url || api!==await currentApi()||networkId!==chain.info.networkId||version!==api.runtimeVersion.specVersion.toString() || (await getPrefs()).selectedAccount!==account.id) throw new WalletError('INVALID','Account, network or requesting page changed. Review again.');
+ await toolbarTarget(origin,context);
  if((await api.rpc.chain.getHeader()).number.toNumber()>order.expiresAt) throw new WalletError('INVALID','Order expired. Request a new order.');
  if(BigInt((await tx.paymentInfo(account.address)).partialFee.toString())>BigInt(fee)) throw new WalletError('INVALID','Network fee increased. Review again.');
  const pair=await getPair(account.id);
  // Persist intent before signing/broadcast. Unknown outcomes must never silently resubmit.
- const now=Date.now(),entry=await upsert({id:crypto.randomUUID(),accountId:account.id,address:account.address,networkId,endpoint,
+ const now=Date.now(),entry=await upsert({id:context.operationId??crypto.randomUUID(),accountId:account.id,address:account.address,networkId,endpoint,
   params:{kind:'purchase',orderRef:order.orderRef,title:order.terms.title,merchant:order.merchant,amount:order.amount,origin,genesisHash:order.genesisHash},status:'pending',fee,createdAt:now,updatedAt:now});
  try {await tx.signAsync(pair,{nonce:-1});await patch(entry.id,{txHash:tx.hash.toHex()});} catch(error){await patch(entry.id,{status:'failed',error:'Purchase could not be signed.'});throw error;}
  return new Promise<{orderRef:string;blockHash:string;txHash:string;eventIndex:number}>((resolve,reject)=>{
@@ -548,6 +596,18 @@ export async function approveBookmarkAccess(origin:string,accountId:string,messa
   const decision=await requestApproval({id:crypto.randomUUID(),kind:'signRaw',origin,address:account.address,accountName:account.name,
     data:stringToHex(message),text:message,bookmarkSync:true,createdAt:Date.now()},toolbar);
   if(!decision.approved)throw new WalletError('REJECTED','Saved-page sync was not approved.');
+  if((await getPrefs()).selectedAccount!==accountId)throw new WalletError('FORBIDDEN','The selected wallet changed. Enable sync again.');
+  await toolbarTarget(origin,context);
+  return u8aToHex((await getPair(accountId)).sign(u8aWrapBytes(stringToU8a(message))));
+}
+
+export async function approveNotificationAccess(origin:string,accountId:string,message:string,context:SiteContext):Promise<string> {
+  const account=(await grantedAccounts(origin)).find(a=>a.id===accountId);
+  if(!account)throw new WalletError('FORBIDDEN','Connect this wallet to Discovery first.');
+  const toolbar=await toolbarTarget(origin,context);
+  const decision=await requestApproval({id:crypto.randomUUID(),kind:'signRaw',origin,address:account.address,accountName:account.name,
+    data:stringToHex(message),text:message,createdAt:Date.now()},toolbar);
+  if(!decision.approved)throw new WalletError('REJECTED','Notification sync was not approved.');
   if((await getPrefs()).selectedAccount!==accountId)throw new WalletError('FORBIDDEN','The selected wallet changed. Enable sync again.');
   await toolbarTarget(origin,context);
   return u8aToHex((await getPair(accountId)).sign(u8aWrapBytes(stringToU8a(message))));

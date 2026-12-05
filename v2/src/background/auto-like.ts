@@ -177,6 +177,7 @@ type AutoLikeRequest = {
   source: string;
   discovery: boolean;
   displayedPrice?: string;
+  operationId?:string;
   stillActive: () => Promise<boolean>;
 };
 
@@ -239,7 +240,7 @@ export function tryAutoLike(input: AutoLikeRequest) {
 
       const now = Date.now();
       const row: AutoLikeReservation = {
-        id: crypto.randomUUID(), scope, request, tabId: input.tabId,
+        id: input.operationId ?? crypto.randomUUID(), scope, request, tabId: input.tabId,
         bound: bound.toString(), birth: height, death: height + ERA,
       };
       await setLocal({ autoLikeLedger: [...rows, row] });

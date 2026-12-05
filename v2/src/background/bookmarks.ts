@@ -1,4 +1,4 @@
-import {createBookmarkClient,type BookmarkView,type BookmarkClient,type BookmarkInput} from '@wika/shared/bookmarks';
+import {createBookmarkClient,type BookmarkView,type BookmarkClient,type BookmarkInput,type BookmarkCollection} from '@wika/shared/bookmarks';
 import {stringToU8a,u8aWrapBytes,u8aToHex} from '@polkadot/util';
 import {browser} from 'wxt/browser';
 import {getAccount} from './accounts';
@@ -34,19 +34,21 @@ export async function enableBookmarks(){const ctx=await context();await ctx.clie
  if((await getPrefs()).selectedAccount!==ctx.account.id)throw new WalletError('FORBIDDEN','Wallet changed. Review sync again.');
  return u8aToHex((await getPair(ctx.account.id)).sign(u8aWrapBytes(stringToU8a(message))));});return result(ctx);}
 export async function setBookmark(item:BookmarkInput,save:boolean){const ctx=await context();await ctx.client.set(item,save);return result(ctx);}
+export async function setBookmarkCollection(collection:BookmarkCollection,remove=false){const ctx=await context();await ctx.client.collection(collection,remove);return result(ctx);}
 export async function revokeBookmarks(all=false){const ctx=await context();await ctx.client.revoke(all);return result(ctx);}
-export async function dappBookmarks(origin:string,input:{action:'list'|'enable'|'set'|'revoke';item?:BookmarkInput;save?:boolean;all?:boolean;sync?:boolean},site:{tabId?:number;frameId?:number}){
+export async function dappBookmarks(origin:string,input:{action:'list'|'enable'|'set'|'revoke'|'collection';collection?:BookmarkCollection;remove?:boolean;item?:BookmarkInput;save?:boolean;all?:boolean;sync?:boolean},site:{tabId?:number;frameId?:number}){
  if(origin!==discoveryOrigin()||site.frameId!==0||site.tabId===undefined)throw new WalletError('FORBIDDEN','Private saved pages are available only to Discovery.');
  const tab=await browser.tabs.get(site.tabId);
  if(!tab.url||new URL(tab.url).origin!==origin)throw new WalletError('FORBIDDEN','Return to Discovery to use saved pages.');
  const ctx=await context();const grant=(await getSites())[origin];
- if(!grant?.accounts.includes(ctx.account.id))return {enabled:false,items:[],pending:0,scope:ctx.scope,connected:false} satisfies BookmarkResult;
+ if(!grant?.accounts.includes(ctx.account.id))return {enabled:false,items:[],collections:[],pending:0,scope:ctx.scope,connected:false} satisfies BookmarkResult;
  if(input.action==='enable')await ctx.client.connect(message=>approveBookmarkAccess(origin,ctx.account.id,message,site));
  if(input.action==='list'&&input.sync)await ctx.client.sync().catch(()=>{});
  if(input.action==='set'){
   if(!input.item||input.save===undefined)throw new WalletError('BAD_REQUEST','Choose a page to save.');
   await ctx.client.set(input.item,input.save);
  }
+ if(input.action==='collection'){if(!input.collection)throw new WalletError('BAD_REQUEST','Choose a collection.');await ctx.client.collection(input.collection,input.remove);}
  if(input.action==='revoke')await ctx.client.revoke(input.all);
  return {...await result(ctx),connected:true};
 }

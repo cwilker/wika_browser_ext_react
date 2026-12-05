@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import referralVector from '../fixtures/host-referral-v1.json';
-import { clientMessageSchema, DAPP_REQUESTS, requestSchemas, txParamsSchema } from '@/shared/messages';
+import { clientMessageSchema, DAPP_REQUESTS, SECRET_REQUESTS, requestSchemas, txParamsSchema } from '@/shared/messages';
 
 describe('message schemas', () => {
+  it('keeps native profile signing RPCs inaccessible to websites',()=>{for(const type of ['profiles.search','profiles.get','profiles.quote','profiles.publish'] as const){expect(DAPP_REQUESTS.has(type)).toBe(false);expect(SECRET_REQUESTS.has(type)).toBe(true);}for(const type of DAPP_REQUESTS)expect(type.startsWith('dapp.')).toBe(true);});
   it('requires 8-character passwords when creating a vault', () => {
     expect(requestSchemas['vault.create'].safeParse({ password: 'short' }).success).toBe(false);
     expect(requestSchemas['vault.create'].safeParse({ password: 'long enough' }).success).toBe(true);

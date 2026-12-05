@@ -6,6 +6,9 @@ const LIKE = 'M7.5 10.5v9.5M7.5 10.5 10.8 3.5c1.7 0 3 1.6 2.6 3.3l-.6 2.7h5c1.4 
 
 const PATHS = {
   like: <path d={LIKE} />,
+  edit: <path d="m16 3 5 5M4 20l4-1L21 6a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" />,
+  gear: <><path d="m10 3-.5 2-2 .9-1.9-.6-2 3.4 1.4 1.5v2.4l-1.4 1.5 2 3.4 1.9-.6 2 .9.5 2h4l.5-2 2-.9 1.9.6 2-3.4-1.4-1.5v-2.4l1.4-1.5-2-3.4-1.9.6-2-.9L14 3h-4Z" /><circle cx="12" cy="11.4" r="3" /></>,
+  bookmark: <path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4V4Z" />,
   back: <path d="M19 12H5m6-6-6 6 6 6" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
   chevronRight: <path d="m9 6 6 6-6 6" />,

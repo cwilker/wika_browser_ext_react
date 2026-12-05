@@ -21,12 +21,13 @@ export type Prefs = {
   theme: Theme;
   autoLockMinutes: number;
   browsingToolbar: boolean;
+  showSidebar: boolean;
   networkId: string;
   customEndpoints: string[];
 };
 
 /** Storage key "sites": Record<origin, SiteGrant>. */
-export type SiteGrant = { accounts: AccountId[]; grantedAt: number };
+export type SiteGrant = { accounts: AccountId[]; grantedAt: number; personalLikes?:boolean };
 
 export type VaultState = 'none' | 'locked' | 'unlocked';
 
@@ -113,7 +114,7 @@ export type ActivityEntry = {
   address: string;
   networkId: string;
   endpoint: string;
-  params: TxParams | {kind:'purchase';orderRef:string;title:string;merchant:string;amount:string;origin:string;genesisHash:string} | { kind: 'pageTags'; url: string; period: string; revision: string } | {
+  params: TxParams | {kind:'generic';origin:string;method:string;call:string;nonce:string;genesisHash:string;fromBlock:number;scannedThrough:number} | {kind:'billing';action:'authorize'|'renewal'|'cancel';mandateId?:string;merchant?:string;amount?:string;cycle?:number;accessUntil?:number;eventIndex?:number;blockNumber?:number;genesisHash:string} | {kind:'purchase';orderRef:string;title:string;merchant:string;amount:string;origin:string;genesisHash:string} | { kind: 'pageTags'; url: string; period: string; revision: string } | {
     kind: 'comment'; action: 'publish' | 'reply' | 'edit' | 'delete'; page?: string; commentId?: string; bodyHash?: string;
   };
   status: TxStatus;
@@ -148,7 +149,8 @@ export type DecodedCall = {
 };
 
 export type PendingApproval =
-  | { id: string; kind: 'enable'; origin: string; appName: string; createdAt: number }
+  | { id: string; kind: 'enable';
+      personalLikes?:boolean; origin: string; appName: string; createdAt: number }
   | {
       id: string;
       kind: 'signPayload';

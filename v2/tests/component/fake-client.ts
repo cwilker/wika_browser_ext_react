@@ -7,9 +7,12 @@ type Listener = (data: unknown) => void;
 export function createFakeClient() {
   const topics = new Map<string, unknown>();
   const listeners = new Map<string, Set<Listener>>();
+  const workspaces=new Map<string,unknown>();
   const handlers = new Map<string, (payload: unknown) => unknown>();
   return {
     request: vi.fn(async (type: string, payload: unknown) => {
+      if(type==='workspace.read')return structuredClone(workspaces.get((payload as {scope:string}).scope)??null);
+      if(type==='workspace.save'){workspaces.set((payload as {scope:string}).scope,structuredClone(payload));return null;}
       const handler = handlers.get(type);
       if (!handler) throw Object.assign(new Error(`unhandled ${type}`), { code: 'INTERNAL' });
       return handler(payload);
@@ -31,7 +34,7 @@ export function createFakeClient() {
     reset() {
       topics.clear();
       listeners.clear();
-      handlers.clear();
+      handlers.clear();workspaces.clear();
     },
   };
 }
@@ -49,7 +52,7 @@ export const baseStatus = (patch: Partial<WalletStatus> = {}): WalletStatus => (
       createdAt: 0,
     },
   ],
-  prefs: { theme: 'light', browsingToolbar:false,autoLockMinutes: 15, networkId: 'wika-testnet', customEndpoints: [], selectedAccount: 'acc-1' },
+  prefs: { theme: 'light', browsingToolbar:false,showSidebar:false,autoLockMinutes: 15, networkId: 'wika-testnet', customEndpoints: [], selectedAccount: 'acc-1' },
   legacyCount: 0,
   ...patch,
 });

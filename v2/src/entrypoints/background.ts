@@ -1,3 +1,5 @@
+import {registerWalletDisplay} from '@/background/wallet-display';
+import {registerNotificationSync} from '@/background/notification-badge';
 import {registerReferralCache} from '@/background/referral-cache';
 import { registerSelectionComments } from '@/background/selection-comments';
 import { reconcileAutoLikes, registerAutoLikeReconciliation } from '@/background/auto-like';
@@ -15,6 +17,8 @@ export default defineBackground({
   main() {
     // Listeners must be registered synchronously so a wake-up event is not missed.
     registerRouter();
+    registerWalletDisplay();
+    registerNotificationSync();
     registerReferralCache();
     registerSelectionComments();
     registerAutoLock();
@@ -35,7 +39,7 @@ export default defineBackground({
 
     void startup.then(reconcileAutoLikes).catch(() => {});
     void startup.then(async () => {
-      const inFlight = (await getActivity()).some((e) => ['pending', 'sending', 'inBlock'].includes(e.status));
+      const inFlight = (await getActivity()).some((e) => ['pending', 'sending', 'inBlock'].includes(e.status)||(e.params.kind==='generic'&&e.status==='unknown'));
       if (inFlight) {
         await ensureChain();
         await reconcile();

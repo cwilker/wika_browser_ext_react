@@ -495,10 +495,45 @@ use a limited credential and never sign a transaction. The native Saved screen
 and Discovery's `/?saved=1` list support removal and revocation; Explore saved
 uses a fixed playlist of up to 200 pages.
 
-`window.injectedWeb3.wika.bookmarks({action:'list'|'enable'|'set'|'revoke', ...})`
+`window.injectedWeb3.wika.bookmarks({action:'list'|'enable'|'set'|'collection'|'revoke', ...})`
 is restricted to the configured Discovery top frame and the selected account
 shared with it. It returns views, never tokens. Web enable requests use the
 normal toolbar approval; no detached windows. Local credentials/caches are
 restricted to trusted extension contexts and redacted from debug snapshots.
 Native cache reads do not require a signing-key unlock after device approval.
 See [the coordinated design](../../docs/wallet-bookmarks-spec.html).
+
+Save now opens the collection picker after keeping the article in All saved.
+Choose multiple collections or create one inline, then Done. Clicking Saved
+organizes the page; removal is explicit. The floating toolbar opens the same
+picker in the normal toolbar popup, never a detached window. Saved supports
+collection filters, rename/delete, and Explore collection. Native adapters use
+`bookmarks.collection`; all collection payloads are redacted like bookmark data.
+
+### Connection and draft recovery
+
+`window.injectedWeb3.wika.getCompatibility()` is a read-only, rate-limited background handshake. Protocol/build identity and capabilities are independent of the manifest version and chain runtime. It never opens the wallet, requests accounts or signs. An instance change can simply mean a worker restart.
+
+Popup workspaces and queued selected quotes now persist encrypted inside the existing vault; restoring them after a browser restart requires unlock. Existing session drafts migrate on their next read, retaining the original session copy. A quote captured while locked is session-only until opened after unlock, with a notice. Unknown newer workspace schemas are retained and reported. Signed comment submissions mark matching drafts before broadcast; unknown/pending outcomes are non-sendable, finalization removes restored drafts, and Activity remains authoritative. Vault mutations and password changes are serialized to preserve concurrent account and draft edits.
+
+No automatic update distribution is provided for unpacked installations. Reload the extension and refresh open pages after replacing its build. No detached signing windows or automatic write replay are permitted. Shared contract tests, `tests/integration/update-recovery.test.ts`, and `../../devnet/extension-updates-browser.mjs` cover recovery. Real store-update and Firefox validation remain release gates; see `../../docs/extension-updates-spec.html`.
+
+## Public website API V1 (2.1.0)
+
+Ordinary HTTPS sites can request a manual Like, native Comments, or private Save without a Discovery registration or persistent account-sharing grant. The optional `@wika/core/browser` facade and self-hosted vanilla bundle are documented in [the website toolkit guide](../../wika_plugins_react/WEBSITE-TOOLKIT.md). Inline posting/purchases use explicit account sharing; reading personal likes adds a separate permission. Private saved-library access stays Discovery-only. Native approvals never create a separate window or approval tab.
+
+Intent hashes are journaled before review, sensitive details use session/encrypted vault storage, Activity binds the operation before broadcast, and retries reconcile the original ID. Never automatically re-sign or resend unknown transactions. Real Chrome coverage: `node devnet/website-toolkit-browser.mjs` from the workspace root; no funds needed.
+
+Pilot patch 2.1.1 preserves API V1 and fixes popup focus during accepted requests and confirmed comment edit revision results.
+
+Pilot patch 2.1.2 binds manual approval to the exact displayed quote token; a concurrent refresh invalidates an older quote before signing.
+
+Pilot patch 2.1.3 retains transaction identity independently of the rolling Activity history, awaiting that record before broadcast. Unresolved entries remain visible, including after history compaction. New journals can prove an interrupted request never reached broadcast; older uncertain journals remain conservative.
+
+### Profile and wallet navigation (2.1.19)
+
+The header avatar opens the active wallet’s public profile. **Switch wallets** is available there, and a small pencil beside the profile identity opens editing. App **Settings** opens from the home header gear. In the wallet list, cards view profiles without changing the signing account; **Use this wallet** switches explicitly. The ⋯ menu retains private-label renaming, backup/export and removal. Missing public pictures use the deterministic Polkadot identicon shared with mobile.
+
+### Search · 2.1.21
+
+Profile and Accounts offer Find a profile: public name or exact wallet-address search opens the chosen profile inside the extension. It never selects a signing wallet or opens a tab/window. Page has no general Discovery/content search shortcut. Public lookup checks Discovery against the selected chain and requests no signature. Saved pages has a local search field matching title, description, URL and collection names, within the selected collection. Wallet selection keeps the private library scoped to its owner. No new permissions or blockchain operations are required.

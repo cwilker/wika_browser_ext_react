@@ -11,6 +11,9 @@ import { createPopupRouter } from '@/popup/router';
 import { Providers } from '@/ui/Providers';
 import '@/ui/styles.css';
 
+const sidePanel=location.pathname==='/sidepanel.html';
+document.documentElement.classList.toggle('side-panel',sidePanel);
+
 // Toolbar viewports are sized from content, so viewport-relative limits cannot
 // establish their initial dimensions. Ordinary extension tabs remain responsive.
 document.documentElement.classList.toggle(
@@ -19,6 +22,7 @@ document.documentElement.classList.toggle(
 );
 
 async function initialRoute(): Promise<{ path: string; approval?: string }> {
+  if(sidePanel){const path=new URLSearchParams(location.search).get('path');return {path:path?.startsWith('/')&&!path.startsWith('//')?path:'/'};}
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) return { path: '/' };
   const approval = await getSession(toolbarApprovalKey(tab.id));
@@ -26,6 +30,8 @@ async function initialRoute(): Promise<{ path: string; approval?: string }> {
     return { path: '/', approval: approval.id };
   }
 
+  const websiteIntent=await getSession(`websitePopup:${tab.id}`);
+  if(websiteIntent?.tabUrl===tab.url)return {path:'/website-request'};
   const bookmarkIntent=await getSession(`bookmarkPopup:${tab.id}`);
   if(bookmarkIntent){await removeSession([`bookmarkPopup:${tab.id}`]);if(bookmarkIntent.tabUrl===tab.url&&bookmarkIntent.expiresAt>Date.now())return {path:'/browse-saved'};}
   const selections = await getSession('selectionComments');
@@ -57,7 +63,7 @@ function trackPopupLifetime(): void {
   });
 }
 
-trackPopupLifetime();
+if(!sidePanel&&browser.extension.getViews({type:'popup'}).includes(window))trackPopupLifetime();
 
 void initialRoute().catch(() => ({ path: '/', approval: undefined })).then(({ path, approval }) => {
   const router = createPopupRouter(path);

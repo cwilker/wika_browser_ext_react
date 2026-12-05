@@ -16,7 +16,13 @@ export type LegacyRecord = {
 };
 
 export type LocalSchema = {
+  notificationCaches: Record<string, import('@wika/shared/notification-client').NotificationCache>;
+  activityNetworkGenesis: Record<string,string>;
+  finalizedActivity: import('@wika/shared/activity-client').ActivityCache;
+  websiteOperations: {version:number;records:import('./website').WebsiteRecord[]};
   schemaVersion: number;
+  billingTransactions: Record<string,{hash:string;signed?:string;createdAt?:number;status:string}>;
+  subscriptionSessions: Record<string,import("@wika/shared/subscriptions").SubscriptionSession>;
   bookmarkCaches: Record<string, import('@wika/shared/bookmarks').BookmarkCache>;
   bookmarkService: Record<string,string>;
   personalReferrals: Record<string, import('./referral-cache').SavedReferral>;
@@ -37,6 +43,8 @@ export type LocalSchema = {
 };
 
 export type SessionSchema = {
+  [key: `websitePayload:${string}`]: import('@wika/shared/website').WebsiteIntent;
+  [key: `websitePopup:${number}`]: {id:string;tabUrl:string};
   [key: `referralNavigation:${number}`]: import('./referral-cache').ReferralPending;
   selectionComments: import('./selection-comments').SelectionRequest[];
   [key: `stumble:${number}`]: import('@/shared/stumble').StumbleSession;
@@ -59,6 +67,7 @@ export const DEFAULT_PREFS: Prefs = {
   theme: 'system',
   autoLockMinutes: 15,
   browsingToolbar: false,
+  showSidebar: false,
   networkId: DEFAULT_NETWORK_ID,
   customEndpoints: [],
 };
@@ -127,7 +136,10 @@ export async function getSites(): Promise<Record<string, SiteGrant>> {
 }
 
 export async function getActivity(): Promise<ActivityEntry[]> {
-  return (await getLocal('activity')) ?? [];
+  const [activity,website]=await Promise.all([getLocal('activity'),getLocal('websiteOperations')]);
+  const values=activity??[],ids=new Set(values.map(entry=>entry.id));
+  const retained=website?.version===1?website.records.flatMap(record=>record.recovery&&!['finalized','failed','rejected','completed'].includes(record.state)&&!ids.has(record.id)?[record.recovery]:[]):[];
+  return retained.length?[...values,...retained].sort((a,b)=>b.createdAt-a.createdAt):values;
 }
 
 export function onLocalChanged(listener: (keys: string[]) => void): void {
@@ -140,4 +152,15 @@ export function onLocalChanged(listener: (keys: string[]) => void): void {
 export async function clearToolbarDismissals(): Promise<void> {
   const values=await browser.storage.session.get(null);
   await removeSession(Object.keys(values).filter((key): key is `toolbarDismissed:${number}`=>/^toolbarDismissed:\d+$/.test(key)));
+}
+
+/** Serialize public signed billing records through the wallet storage boundary. */
+let billingWrite:Promise<unknown>=Promise.resolve();
+export function saveBillingTransaction(key:string,value:LocalSchema['billingTransactions'][string]) {
+ const next=billingWrite.catch(()=>{}).then(async()=>{const records={...(await getLocal('billingTransactions')),[key]:value};const entries=Object.entries(records);await setLocal({billingTransactions:Object.fromEntries(entries.slice(-200))});});billingWrite=next;return next;
+}
+
+/** Session changes include lock/unlock; consumers never access raw storage. */
+export function onSessionChanged(listener:()=>void):void {
+ browser.storage.onChanged.addListener((_changes,area)=>{if(area==='session')listener();});
 }

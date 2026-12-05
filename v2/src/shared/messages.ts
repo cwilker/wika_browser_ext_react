@@ -1,4 +1,7 @@
-import {bookmarkInputSchema} from '@wika/shared/bookmarks';
+import {websiteIntentSchema,type WebsiteOperation,type WebsiteIntent,type WebsiteCapabilities} from '@wika/shared/website';
+import {workspaceSchema} from './workspace';
+import {compatibilityRequestSchema} from '@wika/shared/compatibility';
+import {bookmarkInputSchema,collectionSchema} from '@wika/shared/bookmarks';
 import { discussionCursor, discussionSort, rankingPeriod, websiteCommentSchema, nativeCommentSchema, commentQuoteSchema, passageQuoteSchema } from './discussion';
 import { openExploreSchema, stumbleStartSchema } from './stumble';
 import { SHARE_TOKEN_PATTERN } from './share-link';
@@ -85,6 +88,7 @@ const prefsPatch = z
     selectedAccount: accountId,
     theme: z.enum(['light', 'dark', 'system']),
     browsingToolbar: z.boolean(),
+    showSidebar: z.boolean(),
     autoLockMinutes: z.number().int().min(0).max(24 * 60),
     networkId: z.string().min(1),
     customEndpoints: z.array(z.string()).max(20),
@@ -141,22 +145,42 @@ export const requestSchemas = {
   'account.exportJson': z.object({ id: accountId, password }),
   'account.revealSeed': z.object({ id: accountId, password }),
 
-  'bookmarks.explore':z.object({}),
+  'bookmarks.explore':z.object({collectionId:z.string().optional()}),
+  'billing.get':z.object({}),
+  'follows.get':z.object({address:z.string().max(128).optional()}),
+  'follows.list':z.object({address:z.string().max(128),kind:z.enum(['followers','following']),cursor:z.string().max(2048).optional()}),
+  'follows.feed':z.object({cursor:z.string().max(2048).optional()}),
+  'follows.quote':z.object({target:z.string().max(128),following:z.boolean()}),
+  'follows.send':z.object({accountId,genesis:hash,spec:z.string().regex(/^\d+$/),expiresAt:z.number().int().positive(),target:hash,following:z.boolean(),fee:planck}),
+  'profiles.search':z.object({q:z.string().min(1).max(120)}),
+  'profiles.get':z.object({account:z.string().regex(/^0x[0-9a-f]{64}$/).optional()}),
+  'profiles.quote':z.object({name:z.string().max(64),bio:z.string().max(512),picture:z.string().max(180000).nullable(),location:z.string().max(512).optional(),remove:z.boolean().optional()}),
+  'profiles.publish':z.object({input:z.object({name:z.string().max(64),bio:z.string().max(512),picture:z.string().max(180000).nullable(),location:z.string().max(512).optional(),remove:z.boolean().optional()}),expected:z.object({accountId,genesis:hash,revision:z.number().int().nonnegative(),maxFee:planck})}),
+  'billing.quote':z.object({id:hash}),
+  'billing.cancel':z.object({id:hash,accountId,genesisHash:hash,maxFee:planck}),
+  'subscriptions.get':z.object({}),
+  'subscriptions.enable':z.object({}),
+  'subscriptions.revoke':z.object({}),
+  'notifications.request':z.object({action:z.enum(['get','enable','mutate','revoke','deleteData','devices.remove']),sync:z.boolean().optional(),cursor:z.string().max(100).optional(),mutation:z.unknown().optional(),all:z.boolean().optional(),id:z.string().max(64).optional(),current:z.boolean().optional()}),
+  'dapp.notifications':z.object({action:z.enum(['get','enable','mutate','revoke','deleteData','devices.remove']),sync:z.boolean().optional(),cursor:z.string().max(100).optional(),mutation:z.unknown().optional(),all:z.boolean().optional(),id:z.string().max(64).optional(),current:z.boolean().optional()}),
   'bookmarks.get':z.object({sync:z.boolean().optional()}),
   'bookmarks.enable':z.object({}),
+  'bookmarks.collection':z.object({collection:collectionSchema,remove:z.boolean().default(false)}),
   'bookmarks.set':z.object({item:bookmarkInputSchema,save:z.boolean()}),
   'bookmarks.revoke':z.object({all:z.boolean().optional()}),
-  'dapp.bookmarks':z.object({action:z.enum(['list','enable','set','revoke']),item:bookmarkInputSchema.optional(),save:z.boolean().optional(),all:z.boolean().optional(),sync:z.boolean().optional()}),
+  'dapp.bookmarks':z.object({action:z.enum(['list','enable','set','revoke','collection']),item:bookmarkInputSchema.optional(),collection:collectionSchema.optional(),remove:z.boolean().optional(),save:z.boolean().optional(),all:z.boolean().optional(),sync:z.boolean().optional()}),
   'prefs.update': prefsPatch,
   'chain.retry': z.object({}),
   'autoLike.status': z.object({}),
   'autoLike.update': z.object({ accountId, genesisHash: hash, policy: autoLikePolicySchema.nullable() }),
 
   'tx.estimate': z.object({ accountId, params: txParamsSchema }),
+  'activity.history':z.object({address:z.string().regex(/^0x[0-9a-f]{64}$/).optional(),filter:z.enum(['all','money-in','money-out','earnings','publishing','permissions']).optional(),cursor:z.string().max(2048).optional(),offline:z.boolean().optional()}),
+  'tx.restoreBilling':z.object({}),
   'tx.restoreComments': z.object({}),
   'tx.submit': z.object({ accountId, params: txParamsSchema }),
   'tx.status': z.object({ id: z.string() }),
-  'discussion.get': z.object({ page: z.string().min(1).max(254), after: discussionCursor.optional(), sort:discussionSort.optional(), period:rankingPeriod.optional() }),
+  'discussion.get': z.object({target:z.string().regex(/^[1-9]\d{0,19}$/).optional(), page: z.string().min(1).max(254), after: discussionCursor.optional(), sort:discussionSort.optional(), period:rankingPeriod.optional() }),
   'discussion.quote': z.object({ action: nativeCommentSchema }),
   'discussion.submit': z.object({ action: nativeCommentSchema, quote: commentQuoteSchema }),
   'tags.get': z.object({ url: z.string().min(1).max(254) }),
@@ -190,6 +214,18 @@ export const requestSchemas = {
     accounts: z.array(accountId).optional(),
   }),
 
+  'workspace.read': z.object({scope:z.string().max(512)}),
+  'workspace.save': workspaceSchema,
+  'dapp.getWebsiteCapabilities': z.object({}),
+  'dapp.websiteRequest': websiteIntentSchema,
+  'dapp.websiteLikes':z.object({genesisHash:hash,urls:z.array(z.string().min(1).max(2048)).max(50)}),
+  'dapp.websiteOperation': z.object({id:z.string().uuid()}),
+  'dapp.websiteConnect': z.object({appName:z.string().trim().min(1).max(100),genesisHash:hash,permissions:z.array(z.enum(['accounts','personalLikes'])).min(1).max(2).refine(values=>values.includes('accounts'))}),
+  'website.current': z.object({}),
+  'website.quote': z.object({id:z.string().uuid(),accountId}),
+  'website.execute': z.object({id:z.string().uuid(),accountId,reviewToken:z.string().uuid()}),
+  'website.finish': z.object({id:z.string().uuid(),rejected:z.boolean().optional()}),
+  'dapp.getCompatibility': compatibilityRequestSchema,
   'dapp.enable': z.object({ appName: z.string().max(100) }),
   'dapp.accounts': z.object({}),
   'dapp.reopenApproval': z.object({}),
@@ -242,8 +278,26 @@ export interface ResponseMap {
   'account.exportJson': { json: unknown };
   'account.revealSeed': { mnemonic: string };
   'bookmarks.explore': {ok:true;count:number};
+  'billing.get': Awaited<ReturnType<typeof import('../background/billing').billingGet>>;
+  'follows.get': Awaited<ReturnType<typeof import('../background/follows').followsGet>>;
+  'follows.list': Awaited<ReturnType<typeof import('../background/follows').followsList>>;
+  'follows.feed': Awaited<ReturnType<typeof import('../background/follows').followsFeed>>;
+  'follows.quote': Awaited<ReturnType<typeof import('../background/follows').followsQuote>>;
+  'follows.send': Awaited<ReturnType<typeof import('../background/follows').followsSend>>;
+  'profiles.search': Awaited<ReturnType<typeof import('../background/profiles').profilesSearch>>;
+  'profiles.get': Awaited<ReturnType<typeof import('../background/profiles').profilesGet>>;
+  'profiles.quote': Awaited<ReturnType<typeof import('../background/profiles').profilesQuote>>;
+  'profiles.publish': Awaited<ReturnType<typeof import('../background/profiles').profilesPublish>>;
+  'billing.quote': Awaited<ReturnType<typeof import('../background/billing').billingQuote>>;
+  'billing.cancel': Awaited<ReturnType<typeof import('../background/billing').billingCancel>>;
+  'subscriptions.get': import('../background/subscriptions').SubscriptionView;
+  'subscriptions.enable': import('../background/subscriptions').SubscriptionView;
+  'subscriptions.revoke': import('../background/subscriptions').SubscriptionView;
+  'notifications.request': import('../background/notifications').NotificationResult;
+  'dapp.notifications': import('../background/notifications').NotificationResult;
   'bookmarks.get': import('../background/bookmarks').BookmarkResult;
   'bookmarks.enable': import('../background/bookmarks').BookmarkResult;
+  'bookmarks.collection': import('../background/bookmarks').BookmarkResult;
   'bookmarks.set': import('../background/bookmarks').BookmarkResult;
   'bookmarks.revoke': import('../background/bookmarks').BookmarkResult;
   'dapp.bookmarks': import('../background/bookmarks').BookmarkResult;
@@ -252,6 +306,8 @@ export interface ResponseMap {
   'autoLike.status': import('./types').AutoLikeSettings;
   'autoLike.update': null;
   'tx.estimate': TxEstimate;
+  'activity.history': {cached:import('@wika/shared/activity').ActivityGroupV1[];page:import('@wika/shared/activity').ActivityPage|null};
+  'tx.restoreBilling': null;
   'tx.restoreComments': null;
   'tx.submit': ActivityEntry;
   'tx.status': ActivityEntry;
@@ -279,6 +335,18 @@ export interface ResponseMap {
   'legacy.migrate': { migrated: LegacyAccount[]; failed: LegacyAccount[] };
   'legacy.dismiss': null;
   'approval.resolve': null;
+  'workspace.read': import('../popup/session').PopupWorkspace|null;
+  'workspace.save': null;
+  'dapp.getWebsiteCapabilities': WebsiteCapabilities;
+  'dapp.websiteRequest': WebsiteOperation;
+  'dapp.websiteOperation': WebsiteOperation;
+  'dapp.websiteLikes':{address:string;genesisHash:string;liked:string[]};
+  'dapp.websiteConnect': {accounts:InjectedAccountJson[]};
+  'website.current': {operation:WebsiteOperation;intent:WebsiteIntent|null;origin:string}|null;
+  'website.quote': TxEstimate&{reviewToken:string};
+  'website.execute': ActivityEntry;
+  'website.finish': WebsiteOperation;
+  'dapp.getCompatibility': import('@wika/shared/compatibility').CompatibilityResponse;
   'dapp.enable': { ok: true };
   'dapp.accounts': InjectedAccountJson[];
   'dapp.reopenApproval': { pending: boolean; opened: boolean };
@@ -299,10 +367,10 @@ export interface ResponseMap {
 }
 
 /** The only requests a web page (via the content script) may make. */
-export const DAPP_REQUESTS = new Set<RequestType>(['dapp.bookmarks','dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.openExplore', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
+export const DAPP_REQUESTS = new Set<RequestType>(['dapp.notifications','dapp.websiteLikes','dapp.getWebsiteCapabilities','dapp.websiteRequest','dapp.websiteOperation','dapp.websiteConnect','dapp.getCompatibility','dapp.bookmarks','dapp.jumpToQuote','dapp.purchase','dapp.startStumble', 'dapp.openExplore', 'dapp.enable', 'dapp.reopenApproval', 'dapp.accounts', 'dapp.discoveryLikes', 'dapp.reviewSharedLike', 'dapp.signPayload', 'dapp.publishComment', 'dapp.submitComment', 'dapp.submitPageTags', 'dapp.signRaw', 'dapp.authorizeCommentUpload']);
 
 /** Requests whose payloads or responses carry secrets; never logged. */
-export const SECRET_REQUESTS = new Set<RequestType>(['dapp.bookmarks','bookmarks.set','bookmarks.get','bookmarks.enable','bookmarks.revoke',
+export const SECRET_REQUESTS = new Set<RequestType>(['follows.get','follows.list','follows.feed','follows.quote','follows.send','profiles.search','profiles.get','profiles.quote','profiles.publish','notifications.request','dapp.notifications','billing.get','billing.quote','billing.cancel','subscriptions.get','subscriptions.enable','subscriptions.revoke','dapp.websiteRequest','website.current','workspace.save','workspace.read','dapp.bookmarks','bookmarks.collection','bookmarks.set','bookmarks.get','bookmarks.enable','bookmarks.revoke',
   'referral.resolve','referral.forget',
   'share.create',
   'discussion.quote',

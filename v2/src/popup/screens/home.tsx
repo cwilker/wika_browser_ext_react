@@ -1,10 +1,11 @@
+import {NotificationBell} from './notification-bell';
 import {SavePageButton} from './bookmarks';
 import { ActionStatus } from '@/ui/ActionStatus';
 import { discussionPageForTab } from '@/shared/discussion';
 import {usePageReferral} from '../referral';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { NETWORKS, getNetwork, CUSTOM_NETWORK_PREFIX } from '@/shared/networks';
 import { displayUrl } from '@/shared/likes';
 import { shortAddress } from '@/shared/units';
@@ -17,6 +18,9 @@ import { useFormat } from '../format';
 import { useLikeCheck } from '../like';
 import { useUi } from '../store';
 import { useActiveTabUrl } from '../tab';
+
+const AccountName=lazy(()=>import('../account-identity').then(m=>({default:m.AccountName})));
+const AccountPicture=lazy(()=>import('../account-identity').then(m=>({default:m.AccountPicture})));
 
 const DOT: Record<ConnectionInfo['state'], string> = {
   connected: 'bg-ok',
@@ -39,12 +43,12 @@ export function NetworkPill() {
   return (
     <Menu.Root>
       <Menu.Trigger
-        className="flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium hover:bg-bg focus-visible:outline-2 focus-visible:outline-brand-text"
+        className="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium hover:bg-bg focus-visible:outline-2 focus-visible:outline-brand-text"
         aria-label={`Network: ${connection?.networkName ?? ''}, ${state}`}
       >
         <span className={cn('h-2 w-2 shrink-0 rounded-full', DOT[state])} />
         <span className="max-w-24 truncate">{connection?.networkName ?? getNetwork(networkId ?? '').name}</span>
-        <NetworkBadge kind={getNetwork(networkId ?? '').kind} />
+        <span className="shrink-0"><NetworkBadge kind={getNetwork(networkId ?? '').kind} /></span>
         <Icon name="chevronDown" className="h-3 w-3 text-muted" />
       </Menu.Trigger>
       <Menu.Portal>
@@ -94,25 +98,22 @@ export function HomeHeader() {
   const account = useSelectedAccount();
   return (
     <header className="flex items-center justify-between gap-2 border-b border-line bg-surface px-3 py-2.5">
-      <span className="flex items-center gap-2">
+      <span className="flex shrink-0 items-center gap-2">
         <Logo size={26} />
         <span className="text-sm font-bold">Wika</span>
       </span>
       <NetworkPill />
-      <span className="flex items-center gap-1"><Link to="/saved" aria-label="Saved pages" className="rounded-lg p-1.5 text-sm text-brand-text">Saved</Link>
-        <Link
-          to="/settings"
-          aria-label="Settings"
-          className="rounded-lg p-1.5 text-muted hover:bg-bg hover:text-fg focus-visible:outline-2 focus-visible:outline-brand-text"
-        >
-          <Icon name="settings" className="h-5 w-5" />
+      <span className="flex shrink-0 items-center gap-1">
+        <NotificationBell/><Link to="/saved" aria-label="Saved pages" title="Saved pages" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-bg hover:text-brand-text focus-visible:outline-2 focus-visible:outline-brand-text">
+          <Icon name="bookmark" className="h-5 w-5" />
         </Link>
+        <Link to="/settings" aria-label="Settings" title="Settings" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-bg hover:text-brand-text focus-visible:outline-2 focus-visible:outline-brand-text"><Icon name="gear" className="h-5 w-5" /></Link>
         <Link
-          to="/accounts"
-          aria-label="Switch account"
+          to="/profile" search={{address:account?.publicKey}}
+          aria-label="Your profile"
           className="rounded-full hover:ring-2 hover:ring-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-text"
         >
-          {account ? <Identicon address={account.address} size={28} /> : <span className="block h-7 w-7" />}
+          {account ? <Suspense fallback={<Identicon address={account.address} size={28}/>}><AccountPicture account={account} size={28}/></Suspense> : <span className="block h-7 w-7" />}
         </Link>
       </span>
     </header>
@@ -126,7 +127,7 @@ export function BalanceStrip({ account }: { account: AccountMeta }) {
   return (
     <section aria-label="Balance" className="brand-gradient flex flex-col gap-1 rounded-2xl px-4 py-3 text-white">
       <div className="flex items-center gap-2 text-xs">
-        <span className="min-w-0 truncate font-semibold">{account.name}</span>
+        <Link to="/profile" search={{address:account.publicKey}} aria-label="View wallet profile" className="min-w-0 truncate font-semibold underline-offset-2 hover:underline"><Suspense fallback={account.name}><AccountName account={account}/></Suspense></Link>
         <span className="font-mono text-white">{shortAddress(account.address)}</span>
         <CopyButton text={account.address} className="-my-1 ml-auto px-1.5 text-white hover:bg-white/15 focus-visible:outline-white" />
       </div>

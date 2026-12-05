@@ -41,6 +41,7 @@ function EnableRequest({ approval }: { approval: Extract<PendingApproval, { kind
           choose. With an address, anyone can look up its balance and history on-chain. The site can't move funds without
           asking you to sign.
         </p>
+        {approval.personalLikes&&<Notice tone="info">Also allow this site to check which requested pages these accounts have liked. You can revoke this in Connected sites. This does not allow spending.</Notice>}
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-xs font-semibold text-muted">Accounts to share</legend>
           {status?.accounts.map((a) => (
@@ -100,6 +101,8 @@ function SignRequest({ approval }: { approval: Extract<PendingApproval, { kind: 
   const pageTags = approval.kind === 'signPayload' ? approval.pageTags : undefined;
   const purchase = approval.kind === 'signPayload' ? approval.purchase : undefined;
   let title = 'Sign transaction';
+  if(approval.kind==='signPayload'&&approval.call?.section==='follows')title=approval.call.method==='follow'?'Follow wallet':'Unfollow wallet';
+  if(approval.kind==='signPayload'&&approval.call?.section==='purchases'){if(approval.call.method==='authorizeSubscription')title='Approve automatic payments';if(approval.call.method==='cancelSubscription')title='Turn off automatic renewal';}
   if (purchase) title = 'Buy ' + purchase.terms.title;
   if (pageTags) title = 'Update page tags';
   if (approval.kind === 'signRaw') {

@@ -1,0 +1,33 @@
+import {billingSchedule} from '@wika/core';
+import {useState} from 'react';
+import {useQuery} from '@tanstack/react-query';
+import {browser} from 'wxt/browser';
+import {groupSubscriptions,subscriptionAmount} from '@wika/shared/subscriptions';
+import {useSelectedAccount,useStatus} from '@/ui/hooks';
+import {client} from '@/ui/client';
+import {Button,Card,ConfirmDialog,Notice} from '@/ui/components';
+import {Screen} from '../layout';
+export function Subscriptions(){
+ const account=useSelectedAccount(),{data:status}=useStatus();const [consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState('');
+ const query=useQuery({queryKey:['subscriptions',account?.id,status?.prefs.networkId],enabled:Boolean(account),queryFn:()=>client.request('subscriptions.get',{}),refetchInterval:30000});
+ const billing=useQuery({queryKey:['billing',account?.id,status?.prefs.networkId],enabled:Boolean(account),queryFn:()=>client.request('billing.get',{}),refetchInterval:10000});
+ const [cancel,setCancel]=useState<({id:string;fee:string;accountId:string;genesisHash:string})|null>(null);
+ const list=query.data?.list,groups=groupSubscriptions(list?.items??[]);
+ async function act(work:()=>Promise<unknown>){setBusy(true);setError('');try{await work();await Promise.all([query.refetch(),billing.refetch()]);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ return <Screen title="Subscriptions"><p className="text-sm text-muted">{account?.name} · memberships from connected Wika merchants</p>
+  <Card><strong>Automatic renewals</strong><p className="mt-2 text-sm">Only plans you explicitly approve can charge automatically. Turning off renewal keeps your paid access.</p></Card>
+  {billing.error&&<Notice tone="danger">Could not read on-chain payment permissions. {billing.error.message}</Notice>}
+  {billing.data?.mandates.map(m=><Card key={m.id}><strong>Recurring payment permission</strong><p className="break-all text-xs text-muted">Merchant {m.merchant}</p><p className="mt-2 text-sm">{subscriptionAmount(m.amount)} every {m.interval>=86400?`${m.interval/86400} days`:`${m.interval} seconds`} · up to {m.maxPayments} payments</p><p className="mt-2 text-sm" role="status">{billingSchedule(m,Date.now()/1000,billing.data?.availableBalance).message}</p><p className="text-sm">Next scheduled charge: {billingSchedule(m).nextDue===null?'No further charges':new Date((billingSchedule(m).nextDue??0)*1000).toLocaleString()}</p><p className="break-all text-xs text-muted">Permission {m.id}</p><Button block variant="secondary" disabled={busy} onClick={()=>void act(async()=>setCancel({id:m.id,...await client.request('billing.quote',{id:m.id})}))}>Turn off automatic renewal</Button></Card>)}
+  {billing.data?.supported&&billing.data.mandates.length===0&&<p className="text-sm text-muted">No active automatic payment permissions on this network.</p>}
+  <ConfirmDialog open={Boolean(cancel)} onOpenChange={open=>{if(!open&&!busy)setCancel(null);}} title="Turn off automatic renewal?"><p>Future charges stop once this cancellation is confirmed. Already-paid access remains available. A renewal confirmed first still applies.</p><p className="mt-2">Network fee: {cancel?subscriptionAmount(cancel.fee):''}</p><div className="mt-3 flex gap-2"><Button variant="secondary" disabled={busy} onClick={()=>setCancel(null)}>Keep renewal</Button><Button busy={busy} onClick={()=>void act(async()=>{if(cancel)await client.request('billing.cancel',{id:cancel.id,accountId:cancel.accountId,genesisHash:cancel.genesisHash,maxFee:cancel.fee});setCancel(null);})}>{busy?'Cancelling…':'Confirm cancellation'}</Button></div></ConfirmDialog>
+  {(error||query.error)&&<Notice tone="danger">{error||query.error?.message}</Notice>}
+  {!list?<Card><p className="mb-3 text-sm">Approve read-only tracking for this wallet. No permission to spend WIKA.</p><Button block disabled={busy} onClick={()=>setConsent(true)}>Show my subscriptions</Button></Card>:<>
+   {list.incomplete&&<Notice>Some merchant records are unavailable. The list may be incomplete.</Notice>}
+   <div className="flex items-center justify-between"><p className="text-sm text-muted">{groups.active.length} active · {groups.expired.length} expired</p><Button variant="ghost" busy={query.isFetching} onClick={()=>void query.refetch()}>Refresh</Button></div>
+   {!list.items.length&&<Card><p>No memberships yet.</p><p className="mt-2 text-sm text-muted">Paid memberships from connected merchants appear here. Article unlocks and credits aren’t subscriptions.</p></Card>}
+   {(['active','expired'] as const).map(group=>groups[group].length>0&&<section key={group}><h2 className="mb-2 text-sm font-semibold capitalize">{group}</h2>{groups[group].map(item=><Card key={item.id}><button className="w-full text-left" aria-expanded={selected===item.id} onClick={()=>setSelected(selected===item.id?'':item.id)}><strong className="block">{item.title}</strong><span className="block break-all text-xs text-muted">{new URL(item.origin).host}</span><span className="mt-2 block text-sm">{group==='active'?'Expires':'Expired'} {new Date(item.expiresAt*1000).toLocaleString()}</span></button>{selected===item.id&&<div className="mt-3 space-y-3 border-t border-line pt-3 text-sm"><p>Paid membership access</p><p>Last payment: {subscriptionAmount(item.amount)} for {item.durationSeconds/86400} days, plus network fee.</p><p>This prepaid payment does not authorize automatic charges. Any separately approved renewal permissions are listed above.</p><Button variant="secondary" block onClick={()=>void browser.tabs.create({url:item.origin+'/#subscriptions'})}>Visit merchant</Button></div>}</Card>)}</section>)}
+   <p className="text-xs text-muted">Checked {new Date(list.checkedAt).toLocaleString()}</p><Button variant="ghost" disabled={busy} onClick={()=>void act(()=>client.request('subscriptions.revoke',{}))}>Disconnect tracking</Button><p className="text-xs text-muted">Disconnecting tracking does not remove paid access.</p>
+  </>}
+  <ConfirmDialog open={consent} onOpenChange={value=>{if(!busy)setConsent(value);}} title="Enable subscription tracking?"><p>Allow this device to read this wallet’s private membership list from Discovery for 90 days. No payments, cancellations or automatic renewals are authorized.</p><div className="mt-3 flex gap-2"><Button variant="secondary" disabled={busy} onClick={()=>setConsent(false)}>Cancel</Button><Button busy={busy} onClick={()=>void act(async()=>{await client.request('subscriptions.enable',{});setConsent(false);})}>Enable tracking</Button></div></ConfirmDialog>
+ </Screen>;
+}

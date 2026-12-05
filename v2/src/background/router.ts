@@ -1,4 +1,15 @@
-import {getBookmarks,enableBookmarks,setBookmark,revokeBookmarks,dappBookmarks} from './bookmarks';
+import {applyWalletDisplay,openWalletPopup,restoreWalletPopupOverrides} from './wallet-display';
+import {followsGet,followsList,followsFeed,followsQuote,followsSend} from './follows';
+import {profilesSearch,profilesGet,profilesQuote,profilesPublish} from './profiles';
+import {notificationRequest} from './notifications';
+import {walletActivity} from './activity-history';
+import {restoreBillingHistory} from './billing-activity';
+import {billingGet,billingQuote,billingCancel} from './billing';
+import {subscriptionsGet,subscriptionsEnable,subscriptionsRevoke} from './subscriptions';
+import {cancelWebsiteReviews,websiteLikes,websiteCapabilities,websiteRequest,websiteOperation,websiteConnect,nativeWebsiteRequest,quoteWebsiteLike,executeWebsiteLike,finishWebsiteRequest} from './website';
+import {readPersistentWorkspace,savePersistentWorkspace} from './workspaces';
+import {getCompatibility} from './compatibility';
+import {getBookmarks,enableBookmarks,setBookmark,setBookmarkCollection,revokeBookmarks,dappBookmarks} from './bookmarks';
 import {normalizeUrl} from '@/shared/url';
 import {cachedReferral,pageReferral,forgetReferral} from './referral-cache';
 import {PREFERENCE_SYNC} from '@/shared/feed-preferences';
@@ -69,7 +80,7 @@ import { clearToolbarDismissals, getActivity, getSession, getPrefs, getRawLocal,
 import { estimate, getEntry, submit } from './tx';
 import { changePassword, createVault, lock, unlock, verifyPassword } from './vault';
 
-type Context = { origin?: string; tabId?: number; frameId?: number; url?: string; documentId?: string };
+type Context = { origin?: string; tabId?: number; frameId?: number; url?: string; documentId?: string; websiteLikeClick?:boolean };
 type Handler<T extends RequestType> = (payload: ParsedPayload<T>, ctx: Context) => Promise<ResponseMap[T]>;
 
 function requireOrigin(ctx: Context): string {
@@ -138,7 +149,7 @@ async function reviewSharedLike(request: ParsedPayload<'dapp.reviewSharedLike'>,
   if (outstanding) throw new WalletError('DUPLICATE', 'This like is already being tracked. Open Wallet Activity before trying again.');
   if (prior?.tabUrl === tab.url && prior.expiresAt > Date.now() && prior.scope === scope && new URLSearchParams(prior.search).get('url') === url) {
     if (!await stillActive()) throw new WalletError('BAD_REQUEST', 'Return to the referring tab.');
-    const opened = await browser.action.openPopup({ windowId: tab.windowId }).then(() => true).catch(() => false);
+    const opened = await openWalletPopup({ windowId: tab.windowId,tabId:tab.id }).then(() => true).catch(() => false);
     return { ok: true, opened };
   }
   if (!review.has('personal') && 'url' in request && request.likeClick && !request.reviewOnly && (host || isConfiguredSite)) {
@@ -166,7 +177,7 @@ async function reviewSharedLike(request: ParsedPayload<'dapp.reviewSharedLike'>,
   });
 
   try {
-    await browser.action.openPopup({ windowId: tab.windowId });
+    await openWalletPopup({ windowId: tab.windowId,tabId:tab.id });
     return { ok: true, opened: true };
   } catch {
     return { ok: true, opened: false };
@@ -179,6 +190,18 @@ export async function ensureChain(): Promise<void> {
 }
 
 const handlers: { [T in RequestType]: Handler<T> } = {
+  'dapp.websiteLikes': (input,ctx)=>websiteLikes(input,ctx),
+  'dapp.getWebsiteCapabilities': (_,ctx)=>websiteCapabilities(ctx),
+  'dapp.websiteRequest': (input,ctx)=>websiteRequest(input,ctx),
+  'dapp.websiteOperation': ({id},ctx)=>websiteOperation(id,ctx),
+  'dapp.websiteConnect': (input,ctx)=>websiteConnect(input,ctx),
+  'website.current': ()=>nativeWebsiteRequest(),
+  'website.quote': ({id,accountId})=>quoteWebsiteLike(id,accountId),
+  'website.execute': ({id,accountId,reviewToken})=>executeWebsiteLike(id,accountId,reviewToken),
+  'website.finish': ({id,rejected})=>finishWebsiteRequest(id,rejected),
+  'dapp.getCompatibility': async (input,ctx) => getCompatibility(input,`${requireOrigin(ctx)}:${ctx.tabId}:${ctx.documentId ?? ctx.frameId}`),
+  'workspace.read': ({scope})=>readPersistentWorkspace(scope),
+  'workspace.save': workspace=>savePersistentWorkspace(workspace),
   'vault.status': () => getStatus(),
   'vault.create': async ({ password }) => {
     await createVault(password);
@@ -233,15 +256,36 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     return { mnemonic: await getMnemonic(id) };
   },
 
-  'bookmarks.explore': ()=>exploreSavedBookmarks(),
+  'bookmarks.explore': ({collectionId})=>exploreSavedBookmarks(collectionId),
+  'billing.get':()=>billingGet(),
+  'follows.get':({address})=>followsGet(address),
+  'follows.list':({address,kind,cursor})=>followsList(address,kind,cursor),
+  'follows.feed':({cursor})=>followsFeed(cursor),
+  'follows.quote':({target,following})=>followsQuote(target,following),
+  'follows.send':expected=>followsSend(expected),
+  'profiles.search':({q})=>profilesSearch(q),
+  'profiles.get':({account})=>profilesGet(account),
+  'profiles.quote':input=>profilesQuote(input),
+  'profiles.publish':({input,expected})=>profilesPublish(input,expected),
+  'billing.quote':({id})=>billingQuote(id),
+  'billing.cancel':payload=>billingCancel(payload),
+  'subscriptions.get': ()=>subscriptionsGet(),
+  'subscriptions.enable': ()=>subscriptionsEnable(),
+  'subscriptions.revoke': ()=>subscriptionsRevoke(),
+  'notifications.request':input=>notificationRequest(input),
+  'dapp.notifications':(input,ctx)=>notificationRequest(input,{origin:requireOrigin(ctx),tabId:ctx.tabId,frameId:ctx.frameId}),
   'bookmarks.get': ({sync})=>getBookmarks(sync),
   'bookmarks.enable': ()=>enableBookmarks(),
+  'bookmarks.collection': ({collection,remove})=>setBookmarkCollection(collection,remove),
   'bookmarks.set': ({item,save})=>setBookmark(item,save),
   'bookmarks.revoke': ({all})=>revokeBookmarks(all),
   'dapp.bookmarks': (input,ctx)=>dappBookmarks(requireOrigin(ctx),input,ctx),
   'prefs.update': async (patch) => {
     if (patch.networkId || patch.selectedAccount) invalidateAutoLikeRequests();
-    const prefs = await updatePrefs(patch);
+    const previous=await getPrefs();
+    if(patch.showSidebar!==undefined){try{await applyWalletDisplay(patch.showSidebar);}catch(error){await applyWalletDisplay(previous.showSidebar).catch(()=>{});throw error;}}
+    let prefs;
+    try{prefs=await updatePrefs(patch);}catch(error){if(patch.showSidebar!==undefined)await applyWalletDisplay(previous.showSidebar);throw error;}
     if (patch.browsingToolbar === true) {
       await clearToolbarDismissals();
     }
@@ -308,6 +352,8 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     await ensureChain();
     return estimate(accountId, params);
   },
+  'activity.history':async(input)=>{if(!input.offline)await ensureChain();return walletActivity(input);},
+  'tx.restoreBilling':async()=>{await ensureChain();await restoreBillingHistory();return null;},
   'tx.restoreComments': async () => {
     await ensureChain();
     await restoreCommentHistory();
@@ -323,7 +369,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     if (!import.meta.env.WXT_DISCOVERY_URL || requireOrigin(ctx) !== new URL(import.meta.env.WXT_DISCOVERY_URL).origin || ctx.frameId !== 0) throw new WalletError('FORBIDDEN','Open this action on Wika Discovery.');
     return jumpToQuote(quote);
   },
-  'discussion.get': ({ page, after, sort, period }) => readDiscussion(page, after, sort, period),
+  'discussion.get': ({ page, after, sort, period,target }) => readDiscussion(page, after, sort, period,target),
   'discussion.quote': ({ action }) => quoteComment(action),
   'discussion.submit': ({ action, quote }) => submitNativeComment(action, quote),
   'tags.get': ({ url }) => readPageTags(url),
@@ -416,6 +462,7 @@ const handlers: { [T in RequestType]: Handler<T> } = {
     if (!import.meta.env.DEV) throw new WalletError('FORBIDDEN', 'Debug is only available in development builds');
     const storage = await getRawLocal(null);
     if (storage.vault) storage.vault = '[redacted]';
+    if(storage.notificationCaches)storage.notificationCaches='[redacted]';
     if(storage.bookmarkCaches)storage.bookmarkCaches='[redacted]';
     return { connection: chain.info, messages: [...debugLog], storage } satisfies DebugSnapshot;
   },
@@ -451,7 +498,7 @@ export async function dispatch(type: string, rawPayload: unknown, ctx: Context &
   if (!parsed.success) {
     throw new WalletError('BAD_REQUEST', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
   }
-  if (ctx.trusted && type !== 'vault.status' && type !== 'claims.verification') void touch();
+  if (ctx.trusted && !passiveWalletRequest(type,parsed.data)) void touch();
   const handler = handlers[type] as Handler<RequestType>;
   return handler(parsed.data as never, ctx);
 }
@@ -574,11 +621,12 @@ function handlePort(port: Browser.runtime.Port): void {
 export function registerRouter(): void {
   browser.tabs.onUpdated.addListener((id, change) => {
     if (change.status === 'loading' || change.url) tabNavigation.set(id, (tabNavigation.get(id) ?? 0) + 1);
-    if (change.status === 'loading' || change.url) cancelToolbarApproval(id);
+    if (change.status === 'loading' || change.url) {cancelToolbarApproval(id);void cancelWebsiteReviews(id).catch(()=>{});}
   });
   browser.tabs.onRemoved.addListener((tabId) => {
     tabNavigation.delete(tabId);
     cancelToolbarApproval(tabId);
+    void cancelWebsiteReviews(tabId).catch(()=>{});
     void removeSession([sharedLikeReviewKey(tabId),stumbleKey(tabId),commentPopupKey(tabId),`toolbarDismissed:${tabId}`,`bookmarkPopup:${tabId}`]).catch(() => {});
   });
   let openPopups = 0;
@@ -591,7 +639,7 @@ export function registerRouter(): void {
       openPopups++;
       port.onMessage.addListener(() => {}); // Receive the popup heartbeat.
       port.onDisconnect.addListener(() => {
-        if (--openPopups === 0) void setSessionValue('popupClosedAt', Date.now()).catch(() => {});
+        if (--openPopups === 0) {void setSessionValue('popupClosedAt', Date.now()).catch(() => {});void restoreWalletPopupOverrides().catch(()=>{});}
       });
       return;
     }
@@ -614,9 +662,14 @@ export function registerRouter(): void {
     const trusted = isTrustedSender(sender);
     const origin = trusted ? undefined : senderOrigin(sender);
     record(origin ?? 'extension', msg.type, msg.payload);
-    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId, url: sender.url, documentId:sender.documentId })
+    dispatch(msg.type, msg.payload, { trusted, origin, tabId: sender.tab?.id, frameId: sender.frameId, url: sender.url, documentId:sender.documentId,websiteLikeClick:msg.type==='dapp.websiteRequest'&&typeof raw==='object'&&raw!==null&&'websiteLikeClick' in raw&&raw.websiteLikeClick===true })
       .then((data) => sendResponse({ kind: 'res', id: msg.id, ok: true, data: data ?? null } satisfies ServerMessage))
       .catch((err: unknown) => sendResponse({ kind: 'res', id: msg.id, ok: false, error: serializeError(err) } satisfies ServerMessage));
     return true;
   });
+}
+
+/** Background presentation refreshes must not extend an idle wallet session. */
+export function passiveWalletRequest(type:string,payload:unknown):boolean{
+ return type==='vault.status'||type==='claims.verification'||type==='claims.activity'||type==='tx.status'||type==='autoLike.status'||type==='follows.feed'||/\.(get|list|read|history)$/.test(type)||(type==='notifications.request'&&!!payload&&typeof payload==='object'&&'action' in payload&&payload.action==='get');
 }

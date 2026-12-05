@@ -29,7 +29,7 @@ type Sub = { topic: Topic; params: unknown; onData: (d: unknown) => void; onErro
 export class BackgroundClient {
   private port: Browser.runtime.Port | null = null;
   private counter = 0;
-  private readonly pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
+  private readonly pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void;timer?:ReturnType<typeof setTimeout> }>();
   private readonly subs = new Map<string, Sub>();
 
   private ensurePort(): Browser.runtime.Port {
@@ -38,7 +38,7 @@ export class BackgroundClient {
     port.onMessage.addListener((msg: ServerMessage) => this.onMessage(msg));
     port.onDisconnect.addListener(() => {
       this.port = null;
-      for (const [, p] of this.pending) p.reject(new ClientError({ code: 'INTERNAL', message: 'Background restarted, please retry' }));
+      for (const [, p] of this.pending) {clearTimeout(p.timer);p.reject(new ClientError({ code: 'INTERNAL', message: 'Wika Wallet disconnected. Check Activity before retrying a payment or comment.' }));}
       this.pending.clear();
       if (this.subs.size) setTimeout(() => this.resubscribe(), 100);
     });
@@ -55,7 +55,7 @@ export class BackgroundClient {
     if (msg.kind === 'res') {
       const p = this.pending.get(msg.id);
       if (!p) return;
-      this.pending.delete(msg.id);
+      this.pending.delete(msg.id);clearTimeout(p.timer);
       if (msg.ok) p.resolve(msg.data);
       else p.reject(new ClientError(msg.error));
     } else if (msg.kind === 'event') {
@@ -68,8 +68,10 @@ export class BackgroundClient {
   request<T extends RequestType>(type: T, payload: RequestPayload<T>): Promise<ResponseMap[T]> {
     const id = `r${++this.counter}`;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.ensurePort().postMessage({ kind: 'req', id, type, payload });
+      const timer=type==='workspace.read'||type==='workspace.save'?setTimeout(()=>{this.pending.delete(id);reject(new ClientError({code:'INTERNAL',message:'Draft storage did not respond. Keep Wika open or copy your text.'}));},5000):undefined;
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject,timer });
+      try{this.ensurePort().postMessage({ kind: 'req', id, type, payload });}
+      catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}
     });
   }
 

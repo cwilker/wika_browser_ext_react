@@ -29,7 +29,12 @@ export type VaultSecret = {
   derivePath: string;
 };
 
-export type VaultPlain = { accounts: Record<AccountId, VaultSecret> };
+export type VaultPlain = { accounts: Record<AccountId, VaultSecret>;
+  websitePayloads?: Record<string,import('@wika/shared/website').WebsiteIntent>;
+  /** Encrypted alongside keys; never restored as approval or signing consent. */
+  selectionDrafts?: import('./selection-comments').SelectionRequest[];
+  workspaces?: {version:number;items:Record<string,import('../popup/session').PopupWorkspace>};
+};
 
 export const DEFAULT_KDF: KdfParams = { N: 32768, r: 8, p: 1 };
 
@@ -192,18 +197,31 @@ export async function requireUnlocked(): Promise<VaultPlain> {
 }
 
 /** Apply a change to the plaintext and persist the re-encrypted vault. */
-export async function updateVault(change: (draft: VaultPlain) => VaultPlain): Promise<VaultPlain> {
+let vaultWrites:Promise<unknown>=Promise.resolve();
+export async function flushVaultUpdates():Promise<void>{await vaultWrites;}
+export function updateVault(change: (draft: VaultPlain) => VaultPlain): Promise<VaultPlain> {
+  const next=vaultWrites.then(()=>applyVaultUpdate(change));
+  vaultWrites=next.catch(()=>{});
+  return next;
+}
+async function applyVaultUpdate(change: (draft: VaultPlain) => VaultPlain): Promise<VaultPlain> {
   const current = await requireUnlocked();
   const revision = lockRevision;
   const vault = await getLocal('vault');
   if (!vault || !key) throw new WalletError('LOCKED', 'Wallet is locked');
   const next = change(structuredClone(current));
-  await setLocal({ vault: await encryptVault(next, key, vault.kdf) });
+  const encrypted=await encryptVault(next, key, vault.kdf);
+  if(revision!==lockRevision||!key)throw new WalletError('LOCKED','Wallet locked before draft could be saved.');
+  await setLocal({ vault: encrypted });
   if (revision === lockRevision) plain = next;
   return next;
 }
 
-export async function changePassword(oldPassword: string, newPassword: string): Promise<void> {
+export function changePassword(oldPassword:string,newPassword:string):Promise<void>{
+  const next=vaultWrites.then(()=>applyPasswordChange(oldPassword,newPassword));
+  vaultWrites=next.catch(()=>{});return next;
+}
+async function applyPasswordChange(oldPassword:string,newPassword:string):Promise<void>{
   const opened = await tryKey(oldPassword);
   const sealed = await sealNewVault(newPassword, opened.plain);
   await setLocal({ vault: sealed.vault });

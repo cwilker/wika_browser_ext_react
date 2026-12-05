@@ -11,7 +11,7 @@ export function recordClaimOperation(entry: NativeClaimOperation): Promise<void>
     await setLocal({
       claimOperations: [snapshot, ...entries.filter((item) => item.id !== snapshot.id)]
         .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, 200),
+        .filter((item,index,list)=>!['finalized','failed'].includes(item.status)||list.slice(0,index+1).filter(row=>['finalized','failed'].includes(row.status)).length<=200),
     });
   });
   queue = work.catch(() => {});

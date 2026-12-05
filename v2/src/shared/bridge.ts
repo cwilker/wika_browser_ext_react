@@ -12,5 +12,5 @@ export type ContentResponse = {
   id: string;
   ok: boolean;
   data?: unknown;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; data?:Record<string,unknown> };
 };

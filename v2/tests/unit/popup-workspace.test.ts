@@ -1,3 +1,4 @@
+vi.mock('@/ui/client',()=>({client:{request:vi.fn(async()=>null)}}));
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getSession, setSessionValue } from '@/background/storage';
 import { useUi } from '@/popup/store';

@@ -1,3 +1,5 @@
+import {openWalletPopup} from './wallet-display';
+import {persistSelectionDrafts} from './workspaces';
 import { browser } from 'wxt/browser';
 import { captureQuote } from '@/shared/comment-quote';
 import { normalizeUrl } from '@/shared/url';
@@ -25,8 +27,9 @@ async function performCapture(info: {selectionText?:string;pageUrl?:string;frame
     if (requests.length >= 5) {await notify('Open Wika to finish or discard your queued quote drafts first.');return;}
     requests.push({id:crypto.randomUUID(),page,quote,scope:JSON.stringify([prefs.selectedAccount ?? null,prefs.networkId]),expiresAt:Date.now()+24*60*60_000});
     await setSessionValue('selectionComments',requests);
+    await persistSelectionDrafts().catch(()=>notify('Your quote is saved for this browser session. Unlock Wika to keep it after a browser restart.'));
     await browser.action.setBadgeText({text:String(requests.length)});
-    const opened = await browser.action.openPopup({windowId:tab.windowId}).then(()=>true).catch(()=>false);
+    const opened = await openWalletPopup({windowId:tab.windowId,tabId:tab.id}).then(()=>true).catch(()=>false);
     if (!opened) await notify('Your quote is saved. Click the Wika toolbar icon to write your comment.');
   } catch (error) {await notify(error instanceof Error ? error.message : 'Could not capture this selection.');}
 }

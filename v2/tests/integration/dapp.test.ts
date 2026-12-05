@@ -14,7 +14,7 @@ async function connectedPayloadChain(genesis: string, extensions: string[], meth
     ? { ...decoded, meta:{args:[]},toHex:()=>method }
     : create(name,...args)) as typeof registry.createType);
   chain.info={...chain.info,state:'connected'};
-  vi.spyOn(chain,'ready').mockResolvedValue({genesisHash:{toHex:()=>genesis},registry,tx:()=>({paymentInfo:async()=>({partialFee:1n})})} as never);
+  vi.spyOn(chain,'ready').mockResolvedValue({runtimeVersion:{specVersion:decoded.section==='purchases'?411:100},genesisHash:{toHex:()=>genesis},registry,rpc:{chain:{getFinalizedHead:async()=> 'finalized',getHeader:async()=>({number:{toNumber:()=>42}}),subscribeFinalizedHeads:async()=>{throw Error('Test observer disconnected');}}},tx:()=>({paymentInfo:async()=>({partialFee:1n}),addSignature:vi.fn(),hash:{toHex:()=> '0x'+'ab'.repeat(32)}})} as never);
 }
 
 describe('dapp boundary', () => {
@@ -210,6 +210,7 @@ describe('dapp boundary', () => {
     registry.setSignedExtensions(payload.signedExtensions);
     const encoded = registry.createType('ExtrinsicPayload', payload, { version: 4 }).toU8a({ method: true });
     expect(signatureVerify(encoded, signature, account.address).isValid).toBe(true);
+    expect(await bg.storage.getActivity()).toEqual([expect.objectContaining({txHash:'0x'+'ab'.repeat(32),params:expect.objectContaining({kind:'generic',origin:ORIGIN,method:payload.method,genesisHash:payload.genesisHash})})]);
   });
 
   it('reviews owner page tags in the toolbar and rejects stale revisions before approval', async () => {
@@ -352,4 +353,27 @@ describe('dapp boundary', () => {
     expect(bg.router.senderOrigin({ tab: { url: 'https://c.test/page?q=1' } } as never)).toBe('https://c.test');
     expect(bg.router.senderOrigin({ url: 'chrome-extension://abc/popup.html' } as never)).toBeUndefined();
   });
+});
+
+
+describe('explicit subscription payment permissions',()=>{
+ it.each(['authorizeSubscription','cancelSubscription'])('reviews %s in the native popup and supports rejection',async method=>{
+  const bg=await loadBackground(),{account}=await createWalletWithAccount(bg),genesis='0x'+'22'.repeat(32),encoded='0x0001081234';
+  const value=(text:string)=>({toString:()=>text});
+  const args=method==='authorizeSubscription'?[value(account.address),value('20000000000000'),value('0x'+'33'.repeat(32)),value('1796400000'),value('2592000'),value('86400'),value('12')]:[value('0x'+'44'.repeat(32))];
+  await connectedPayloadChain(genesis,[],encoded,{section:'purchases',method,args});
+  await bg.storage.setLocal({sites:{[ORIGIN]:{accounts:[account.id],grantedAt:1}}});
+  const tab=await fakeBrowser.tabs.create({url:ORIGIN+'/',active:true}),context={tabId:tab.id!,frameId:0,url:tab.url!};
+  const popup=vi.spyOn(fakeBrowser.action,'openPopup'),windows=vi.spyOn(fakeBrowser.windows,'create');
+  const payload={address:account.address,blockHash:'0x'+'11'.repeat(32),blockNumber:'0x00000001',era:'0x00',genesisHash:genesis,method:encoded,nonce:'0x00000000',specVersion:'0x0000019b',transactionVersion:'0x00000001',tip:'0x00',version:4,signedExtensions:[]};
+  const pending=bg.page(ORIGIN,'dapp.signPayload',{payload},context).catch(e=>e);
+  await vi.waitFor(()=>expect(bg.sites.listApprovals()).toHaveLength(1));
+  const approval=bg.sites.listApprovals()[0]!;
+  expect(approval).toMatchObject({kind:'signPayload',call:{section:'purchases',method}});
+  if(approval.kind==='signPayload'&&method==='authorizeSubscription'){
+   expect(approval.call?.args['Each payment']).toContain('20');expect(approval.call?.args['Maximum total']).toContain('240');expect(approval.call?.args['Payment limit']).toBe('12');expect(approval.call?.args.Permission).toContain('locked');
+  }
+  await vi.waitFor(()=>expect(popup).toHaveBeenCalled());expect(windows).not.toHaveBeenCalled();
+  await bg.call('approval.resolve',{id:approval.id,approved:false});expect(await pending).toMatchObject({code:'REJECTED'});
+ });
 });

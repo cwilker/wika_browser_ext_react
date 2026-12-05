@@ -22,12 +22,16 @@ const CHAIN_TIMEOUT_MS = 10_000;
 // ---- Activity log ----------------------------------------------------------
 
 let writeQueue: Promise<unknown> = Promise.resolve();
+let activityRecorder:((entries:ActivityEntry[])=>Promise<void>)|undefined;
+/** Optional durable domain recorder; awaited before any caller may broadcast. */
+export function setWebsiteActivityRecorder(recorder:(entries:ActivityEntry[])=>Promise<void>){activityRecorder=recorder;}
 
 /** Serialize read-modify-write cycles on the activity list. */
 function withActivity<T>(fn: (list: ActivityEntry[]) => { list: ActivityEntry[]; result: T }): Promise<T> {
   const run = writeQueue.then(async () => {
     const { list, result } = fn(await getActivity());
-    await setLocal({ activity: list.slice(0, ACTIVITY_CAP) });
+    await setLocal({ activity: list.filter(e=>!['finalized','failed'].includes(e.status)).concat(list.filter(e=>['finalized','failed'].includes(e.status)).slice(0,ACTIVITY_CAP)).sort((a,b)=>b.createdAt-a.createdAt) });
+    await activityRecorder?.(list);
     bus.emit('activity');
     return result;
   });
@@ -197,8 +201,9 @@ function describe(params: TxParams, decimals: number, symbol: string): string {
 }
 
 function notify(entry: ActivityEntry): void {
-  if ((entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) return;
-  const title = entry.status === 'finalized' ? 'Transaction finalized' : 'Transaction failed';
+  if(entry.params.kind==='generic')return;
+  if ((entry.params.kind === 'billing' || entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) return;
+  const title = entry.status === 'finalized' ? 'Transaction finalized' : entry.status==='unknown'?'Transaction outcome unknown':'Transaction failed';
   const message =
     entry.status === 'finalized' ? describe(entry.params, chain.info.decimals, chain.info.symbol) : (entry.error ?? 'Unknown error');
   browser.notifications
@@ -206,7 +211,7 @@ function notify(entry: ActivityEntry): void {
     .catch(() => {});
 }
 
-export async function submit(accountId: AccountId, raw: TxParams): Promise<ActivityEntry> {
+export async function submit(accountId: AccountId, raw: TxParams, operationId?:string,authorization?:{maxFee:string;expectedCost:string}): Promise<ActivityEntry> {
   const account = await getAccount(accountId);
   const a = await api();
   const params = validateParams(raw, chain.info.ss58Prefix);
@@ -224,10 +229,11 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
     throw new WalletError('INSUFFICIENT_BALANCE', 'Your balance does not cover this transaction and its fee');
   }
 
+  if(authorization&&(fee>BigInt(authorization.maxFee)||cost.toString()!==authorization.expectedCost))throw new WalletError('INVALID','Price or network fee increased. Review a new request before signing.');
   const now = Date.now();
   // Persist before submission: the worker can be killed at any time.
   const entry = await upsert({
-    id: crypto.randomUUID(),
+    id: operationId ?? crypto.randomUUID(),
     accountId,
     address: account.address,
     networkId: chain.info.networkId,
@@ -256,7 +262,8 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
     } else if (status.isInBlock) {
       const blockHash = status.asInBlock.toHex() as Hex;
       if (dispatchError) {
-        void finish('failed', { blockHash, error: decodeDispatchError(dispatchError as unknown as DispatchErrorLike, a.registry) });
+        if(operationId)void patch(entry.id,{status:'inBlock',blockHash,error:decodeDispatchError(dispatchError as unknown as DispatchErrorLike,a.registry)});
+        else void finish('failed', { blockHash, error: decodeDispatchError(dispatchError as unknown as DispatchErrorLike, a.registry) });
       } else {
         void patch(entry.id, { status: 'inBlock', blockHash });
       }
@@ -265,18 +272,24 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
       if (dispatchError) {
         void finish('failed', { blockHash, error: decodeDispatchError(dispatchError as unknown as DispatchErrorLike, a.registry) });
       } else {
-        void finish('finalized', { blockHash });
+        void finish('finalized', { blockHash,error:undefined });
       }
+    } else if(operationId&&status.isRetracted){
+      void patch(entry.id,{status:'sending',blockHash:undefined,error:undefined});
+    } else if(operationId&&(status.isDropped||status.isUsurped||status.isFinalityTimeout)){
+      void finish('unknown',{error:'Confirmation was interrupted. Check Wallet Activity before trying again.'});
     } else if (status.isInvalid || status.isDropped || status.isUsurped) {
       void finish('failed', { error: `Transaction ${status.type.toLowerCase()}` });
     }
   };
 
+  let signed=false;
   try {
-    unsub = await tx.signAndSend(pair, onResult);
+    if(operationId){await tx.signAsync(pair,{nonce:-1});signed=true;await patch(entry.id,{txHash:tx.hash.toHex() as Hex});unsub=await tx.send(onResult);}
+    else unsub = await tx.signAndSend(pair, onResult);
     if (done) unsub();
   } catch (err) {
-    await finish('failed', { error: err instanceof Error ? err.message : String(err) });
+    await finish(operationId&&signed?'unknown':'failed', { error: operationId&&signed?'Submission was interrupted. Check Wallet Activity before trying again.':err instanceof Error ? err.message : String(err) });
   }
   return (await getEntry(entry.id).catch(() => entry)) as ActivityEntry;
 }
@@ -287,8 +300,10 @@ export async function submit(accountId: AccountId, raw: TxParams): Promise<Activ
  * tell, so the entry is marked unknown with a pointer to the explorer.
  */
 export async function reconcile(): Promise<void> {
-  const pending = (await getActivity()).filter((e) => !e.autoLike && ['pending', 'sending', 'inBlock'].includes(e.status));
-  if (!pending.length) return;
+  const websiteStore=await getLocal('websiteOperations');
+  const websiteIds=new Set(websiteStore?.version===1?websiteStore.records.map(record=>record.id):[]);
+  const pending = (await getActivity()).filter((e) => !e.autoLike && (['pending', 'sending', 'inBlock'].includes(e.status)||(websiteIds.has(e.id)&&e.status==='unknown'&&Boolean(e.blockHash&&e.txHash))));
+  if (!pending.length) {void chain.ready(CHAIN_TIMEOUT_MS).then(a=>import('./generic-activity').then(m=>m.resumeGeneric(a))).catch(()=>{});return;}
   let a: ApiPromise;
   try {
     a = await chain.ready(CHAIN_TIMEOUT_MS);
@@ -296,6 +311,7 @@ export async function reconcile(): Promise<void> {
     // Leave them for the next startup.
     return;
   }
+  void import('./generic-activity').then(m=>m.resumeGeneric(a));
   for (const entry of pending) {
     if (!entry.blockHash || !entry.txHash || entry.networkId !== chain.info.networkId) {
       await patch(entry.id, {
@@ -306,7 +322,7 @@ export async function reconcile(): Promise<void> {
     }
     try {
       const block = await a.rpc.chain.getBlock(entry.blockHash);
-      if ((entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) {
+      if ((websiteIds.has(entry.id)||entry.params.kind === 'billing' || entry.params.kind === 'comment' || entry.params.kind === 'pageTags' || entry.params.kind === 'purchase')) {
         const finalized = await a.rpc.chain.getHeader(await a.rpc.chain.getFinalizedHead());
         const height = block.block.header.number.unwrap();
         if (finalized.number.unwrap().lt(height) || (await a.rpc.chain.getBlockHash(height)).toHex() !== entry.blockHash) {
@@ -330,7 +346,8 @@ export async function reconcile(): Promise<void> {
         });
       } else {
         const params = entry.params;
-        if (params.kind === 'purchase') {
+        if(params.kind==='billing'){const method=params.action==='authorize'?'MandateAuthorized':params.action==='cancel'?'MandateCancelled':'SubscriptionPaid';const receipt=mine.find(({event})=>event.section==='purchases'&&event.method===method&&(!params.mandateId||event.data[0]?.toString()===params.mandateId));await patch(entry.id,receipt?{status:'finalized'}:{status:'unknown',error:'No matching finalized subscription receipt.'});
+        } else if (params.kind === 'purchase') {
           const receipt = mine.find(({event})=>event.section==='purchases' && event.method==='Purchased' && event.data[3]?.toString()===params.orderRef);
           await patch(entry.id, receipt ? {status:'finalized'} : {status:'unknown',error:'No matching finalized purchase receipt.'});
         } else if (params.kind === 'comment') {
@@ -400,3 +417,9 @@ export async function nativeEconomicQuote(a:ApiPromise,payer:string,params:TxPar
  if(requireCommitment && (!params.economicTerms || params.economicTerms.version!==2 || params.economicTerms.hash!==q.termsHash))throw new WalletError('INVALID','TermsChanged: review current payouts before signing.');
  params.economicTerms={version:2,hash:q.termsHash};return q;
 }
+
+/** Merge verified billing receipts, including matching a locally pending signed hash. */
+export function restoreBillingActivity(entries:ActivityEntry[]):Promise<void>{return withActivity(list=>{
+ for(const recovered of entries){const index=list.findIndex(e=>e.accountId===recovered.accountId&&e.networkId===recovered.networkId&&e.txHash===recovered.txHash&&e.params.kind==='billing'&&recovered.params.kind==='billing'&&(e.params.eventIndex===undefined||e.params.eventIndex===recovered.params.eventIndex));if(index<0)list.push(recovered);else list[index]={...recovered,id:list[index]!.id,fee:list[index]!.fee};}
+ return {list:list.sort((a,b)=>b.createdAt-a.createdAt),result:undefined};
+});}

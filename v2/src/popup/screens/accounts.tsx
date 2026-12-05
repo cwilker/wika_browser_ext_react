@@ -1,5 +1,6 @@
+import {usePublicWalletProfile} from '../account-identity';
 import * as Menu from '@radix-ui/react-dropdown-menu';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { shortAddress } from '@/shared/units';
 import type { AccountMeta } from '@/shared/types';
@@ -17,24 +18,24 @@ function AccountRow({ account, selected, onAction }: { account: AccountMeta; sel
   const select = useRequest('account.select');
   const { data: balance } = useTopic('balance', { address: account.address });
   const fmt = useFormat();
+  const identity=usePublicWalletProfile(account.publicKey),profile=identity.data?.status==='active'?identity.data.profile:null;
+  const [switchError,setSwitchError]=useState('');
   return (
-    <li className={cn('flex items-center gap-3 rounded-xl border p-2.5', selected ? 'border-brand-text bg-brand/5' : 'border-line bg-surface')}>
-      <button
-        type="button"
+    <li className={cn('flex flex-wrap items-center gap-3 rounded-xl border p-2.5', selected ? 'border-brand-text bg-brand/5' : 'border-line bg-surface')}>
+      <Link
+        to="/profile" search={{address:account.publicKey}}
+        aria-label={`View profile for ${profile?.name??account.name}`}
         aria-current={selected || undefined}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-text"
-        onClick={async () => {
-          await select.mutateAsync({ id: account.id });
-          await navigate({ to: '/home' });
-        }}
       >
-        <Identicon address={account.address} />
+        {profile?.picture?<img src={profile.picture} alt="" width="40" height="40" className="h-10 w-10 shrink-0 rounded-full object-cover"/>:<Identicon address={account.address} size={40}/>}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold">{account.name}</p>
+          <p className="truncate text-sm font-semibold">{profile?.name??account.name}</p>
+          {profile&&profile.name!==account.name&&<p className="truncate text-xs text-muted">Wallet label: {account.name}</p>}
           <p className="whitespace-nowrap font-mono text-xs text-muted">{shortAddress(account.address)}</p>
         </div>
         <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted">{balance ? fmt.amount(balance.free, 2) : ''}</span>
-      </button>
+      </Link>
       <Menu.Root>
         <Menu.Trigger
           aria-label={`Options for ${account.name}`}
@@ -44,9 +45,11 @@ function AccountRow({ account, selected, onAction }: { account: AccountMeta; sel
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Content align="end" className="z-10 min-w-44 rounded-xl border border-line bg-surface p-1 text-sm text-fg shadow-lg">
+            {!selected?<Menu.Item disabled={select.isPending} onSelect={()=>{setSwitchError('');void select.mutateAsync({id:account.id}).then(()=>navigate({to:'/home'})).catch(e=>setSwitchError(e.message));}} className="cursor-pointer rounded-lg px-3 py-2 outline-none data-[highlighted]:bg-brand/15">Use this wallet</Menu.Item>:<Menu.Label className="px-3 py-2 text-xs text-muted">Active account</Menu.Label>}
+            <Menu.Separator className="my-1 border-t border-line"/>
             {(
               [
-                ['rename', 'Rename'],
+                ['rename', 'Rename wallet label'],
                 ['export', 'Export JSON backup'],
                 ...(account.source !== 'json' ? [['reveal', 'Show recovery phrase']] : []),
                 ['forget', 'Forget account'],
@@ -66,6 +69,8 @@ function AccountRow({ account, selected, onAction }: { account: AccountMeta; sel
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
+      {!selected&&<Button variant="secondary" className="w-full" disabled={select.isPending} onClick={()=>{setSwitchError('');void select.mutateAsync({id:account.id}).then(()=>navigate({to:'/home'})).catch(e=>setSwitchError(e.message));}}>Use this wallet</Button>}
+      {switchError&&<Notice tone="danger">{switchError}</Notice>}
     </li>
   );
 }
@@ -75,7 +80,7 @@ function RenameDialog({ account, onClose }: { account: AccountMeta; onClose: () 
   const [name, setName] = useState(account.name);
   const trimmed = name.trim();
   return (
-    <ConfirmDialog open onOpenChange={(o) => !o && onClose()} title="Rename account">
+    <ConfirmDialog open onOpenChange={(o) => !o && onClose()} title="Rename wallet label">
       <form
         className="flex flex-col gap-3"
         onSubmit={async (e) => {
@@ -84,7 +89,8 @@ function RenameDialog({ account, onClose }: { account: AccountMeta; onClose: () 
           onClose();
         }}
       >
-        <Field label="Name" htmlFor="rename" error={trimmed.length > 32 ? 'At most 32 characters' : rename.error?.message}>
+        <p className="text-sm text-muted">Only changes the label on this device. Your public profile stays separate.</p>
+        <Field label="Wallet label" htmlFor="rename" error={trimmed.length > 32 ? 'At most 32 characters' : rename.error?.message}>
           <Input id="rename" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Button type="submit" busy={rename.isPending} disabled={!trimmed || trimmed.length > 32}>
@@ -232,6 +238,7 @@ export function Accounts() {
         </div>
       }
     >
+      <Link to="/find-profile" className="flex min-h-11 items-center rounded-lg border border-line px-3 text-sm font-semibold text-brand-text">Find a profile →</Link>
       <ul className="flex flex-col gap-2">
         {status?.accounts.map((a) => (
           <AccountRow

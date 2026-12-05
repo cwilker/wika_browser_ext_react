@@ -1,3 +1,4 @@
+import {bindWorkspaceSubmission} from './workspaces';
 import type { ApiPromise } from '@polkadot/api';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import { decodeDispatchError, WalletError, type DispatchErrorLike } from '@/shared/errors';
@@ -7,7 +8,8 @@ import { patch, upsert } from './tx';
 type Comment = (NonNullable<Extract<PendingApproval, { kind: 'signPayload' }>['comment']> & { page?: string }) | { action: 'pageTags'; url: string; period: string; revision: string; topics: number[]; contentLabel: number };
 type Outcome = { changes: Partial<ActivityEntry>; receipt?: { id: string; revision?: string } };
 
-export async function watchCommentTransaction({ api, tx, account, networkId, endpoint, fee, comment, optimistic }: {
+export async function watchCommentTransaction({ api, tx, account, networkId, endpoint, fee, comment, optimistic, operationId }: {
+  operationId?:string;
   api: ApiPromise;
   tx: SubmittableExtrinsic<'promise'>;
   account: Pick<AccountMeta, 'id' | 'address'>;
@@ -23,13 +25,17 @@ export async function watchCommentTransaction({ api, tx, account, networkId, end
     ? { kind: 'comment', action: comment.parent ? 'reply' : 'publish', page: comment.page, bodyHash: comment.bodyHash }
     : { kind: 'comment', action: comment.action, page: comment.page, commentId: comment.id, ...(comment.action === 'edit' ? { bodyHash: comment.bodyHash } : {}) };
   const now = Date.now();
-  const id = crypto.randomUUID();
+  const id = operationId ?? crypto.randomUUID();
   const entry = await upsert({
     id, optimistic: optimistic ? {...optimistic,id,status:"pending",createdAt:now} : undefined, accountId: account.id, address: account.address,
     networkId, endpoint, params, status: 'pending', fee: fee ?? undefined,
     txHash: tx.hash.toHex() as Hex, createdAt: now, updatedAt: now,
   });
 
+  if(entry.optimistic) {
+    try{await bindWorkspaceSubmission(JSON.stringify([account.id,networkId]),entry.optimistic);}
+    catch(error){await patch(entry.id,{status:'failed',error:'Draft recovery could not be saved. Transaction was not broadcast.'});throw error;}
+  }
   const method = { pageTags: 'PageTagsUpdated', publish: 'Published', edit: 'Edited', delete: 'Deleted' }[comment.action];
   const outcome = await new Promise<Outcome>(resolve => {
     let finished = false;

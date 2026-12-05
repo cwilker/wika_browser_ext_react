@@ -18,10 +18,10 @@ export function Screen({
 }) {
   const router = useRouter();
   const { pathname } = useLocation();
-  const parent = pathname.startsWith('/settings/') ? { to: '/settings' as const, label: 'Settings' }
+  const parent = pathname === '/subscriptions' ? {to:'/settings' as const,label:'Settings'} : pathname.startsWith('/settings/') ? { to: '/settings' as const, label: 'Settings' }
     : ['/send','/earnings','/claim','/settings','/accounts'].includes(pathname) ? { to: '/wallet' as const, label: 'Wallet' }
     : pathname.startsWith('/tx/') ? { to: '/activity' as const, label: 'Activity' }
-    : ['/like','/activity'].includes(pathname) ? { to: '/home' as const, label: 'Page' } : null;
+    : ['/like','/activity','/notifications'].includes(pathname) ? { to: '/home' as const, label: 'Page' } : null;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [title]);
   return (

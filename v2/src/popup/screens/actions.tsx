@@ -1,3 +1,4 @@
+import type {LocalHistoryRow} from './activity-history';
 import {ActionStatus} from '@/ui/ActionStatus';
 import { browser } from 'wxt/browser';
 import { getSession, removeSession } from '@/background/storage';
@@ -9,7 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { checkAddress, decodeAddress } from '@polkadot/util-crypto';
 import { u8aEq } from '@polkadot/util';
-import { useEffect, useState, type ReactNode } from 'react';
+import { lazy,Suspense,useEffect, useState, type ReactNode } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { explorerBlockUrl, getNetwork } from '@/shared/networks';
@@ -29,12 +30,14 @@ import { useUi } from '../store';
 import { useActiveTabUrl } from '../tab';
 import { ClaimTransaction, useClaimTransactions } from '../claim-transactions';
 
+const History=lazy(()=>import('./activity-history').then(module=>({default:module.History})));
+
 // ---- Review ----------------------------------------------------------------
 
 const COST_LABEL: Record<TxParams['kind'], string> = { send: 'Amount', like: 'Like payment', claim: 'Ownership check fee' };
 
 /** form → review (network, signer, amounts, fee, total) → sign → status, shared by every action. */
-function Review({
+export function Review({
   account,
   params,
   title,
@@ -43,6 +46,7 @@ function Review({
   referralControl,
   onBack,
   onSubmitted,
+  websiteOperationId,
 }: {
   account: AccountMeta;
   params: TxParams;
@@ -53,15 +57,17 @@ function Review({
   referralControl?: ReactNode;
   onBack: () => void;
   onSubmitted?: () => Promise<void>;
+  websiteOperationId?:string;
 }) {
   const navigate = useNavigate();
   const fmt = useFormat();
   const { data: connection } = useConnection();
   const submit = useRequest('tx.submit');
+  const websiteSubmit=useRequest('website.execute');
   const updateWorkspace = useUi((s) => s.updateWorkspace);
   const estimate = useQuery({
-    queryKey: ['estimate', account.id, params],
-    queryFn: () => client.request('tx.estimate', { accountId: account.id, params }),
+    queryKey: ['estimate', account.id, params,websiteOperationId],
+    queryFn: () => websiteOperationId ? client.request('website.quote',{id:websiteOperationId,accountId:account.id}) : client.request('tx.estimate', { accountId: account.id, params }),
     retry: false,
     staleTime: 10_000,
   });
@@ -74,18 +80,18 @@ function Review({
       back={false}
       footer={
         <div className="flex gap-2">
-          <Button variant="secondary" onClick={onBack}>
+          <Button variant="secondary" disabled={submit.isPending||websiteSubmit.isPending} onClick={onBack}>
             Back
           </Button>
           <Button
             block
-            busy={submit.isPending}
+            busy={submit.isPending||websiteSubmit.isPending}
             disabled={!estimate.data || !!insufficient}
             onClick={async () => {
               const reviewed = params.kind === 'like' && estimate.data?.economicTerms
                 ? { ...params, economicTerms: estimate.data.economicTerms, personalQuoteExpiry: estimate.data.personalQuoteExpiry }
                 : params;
-              const entry = await submit.mutateAsync({ accountId: account.id, params:reviewed });
+              const entry = websiteOperationId ? await websiteSubmit.mutateAsync({id:websiteOperationId,accountId:account.id,reviewToken:estimate.data&&'reviewToken' in estimate.data&&typeof estimate.data.reviewToken==='string'?estimate.data.reviewToken:''}) : await submit.mutateAsync({ accountId: account.id, params:reviewed });
               await onSubmitted?.().catch(() => {});
               if (params.kind === 'send') updateWorkspace({ send: undefined });
               if (params.kind === 'like') updateWorkspace({ likeUrl: undefined, likeCount: undefined });
@@ -119,7 +125,7 @@ function Review({
       </Card>}
       {referralControl}
       {insufficient && <Notice tone="danger">Your balance does not cover this transaction and its fee.</Notice>}
-      {submit.error && <Notice tone="danger">{submit.error.message}</Notice>}
+      {(submit.error||websiteSubmit.error) && <Notice tone="danger">{(submit.error||websiteSubmit.error)?.message}</Notice>}
       {estimate.data?.economicQuote ? <Card>
         <h2 className="font-semibold">Page payout policy</h2>
         <p>{estimate.data.economicQuote.policy.ownerBps/100}% owner · {estimate.data.economicQuote.policy.supporterBps > 0 && `${estimate.data.economicQuote.policy.supporterBps/100}% supporters · `}{estimate.data.economicQuote.policy.referralBps/100}% referrals · {estimate.data.economicQuote.policy.protocolBps/100}% protocol.</p>
@@ -446,6 +452,8 @@ const COMMENT_ACTIVITY_LABELS = {
 
 function successText(entry: ActivityEntry, amount: (v: string) => string): string {
   switch (entry.params.kind) {
+    case 'generic': return `Website transaction · ${entry.params.call}`;
+    case 'billing': return entry.params.action==='authorize'?'Approved automatic renewal':entry.params.action==='cancel'?'Turned off automatic renewal':`Subscription renewal${entry.params.amount?' · '+amount(entry.params.amount):''}`;
     case 'purchase': return `Purchased ${entry.params.title}`;
     case 'like':
       return `You liked ${displayUrl(entry.params.url)} ${entry.params.count === 1 ? 'once' : `${entry.params.count} times`}.`;
@@ -546,7 +554,9 @@ export function TxStatusScreen({ id }: { id: string }) {
       </ol>
       <ActionStatus state={entry.status === 'failed' || entry.status === 'finalized' || entry.status === 'unknown' ? entry.status : 'pending'}/>
       {entry.status === 'finalized' && <Notice tone="ok">{successText(entry, (v) => fmt.amount(v))}</Notice>}
-      {entry.params.kind === 'purchase' && <Card>
+      {entry.params.kind==='generic'&&<Card><StatRow label="Website" value={<span className="break-all">{entry.params.origin}</span>}/><StatRow label="Call" value={entry.params.call}/><StatRow label="Nonce" value={entry.params.nonce}/><details><summary className="text-xs text-muted">Signed call bytes</summary><p className="break-all text-xs">{entry.params.method}</p></details></Card>}
+      {entry.params.kind==='billing'&&<Card><p className="text-sm">{entry.params.action==='authorize'?'Approved fixed-price automatic payments.':entry.params.action==='cancel'?'Future payments are off after confirmation. Paid access is preserved.':'Automatic subscription payment.'}</p>{entry.params.merchant&&<p className="break-all text-xs">Merchant: {entry.params.merchant}</p>}{entry.params.mandateId&&<p className="break-all text-xs">Permission: {entry.params.mandateId}</p>}{entry.params.amount&&<p>{fmt.amount(entry.params.amount)}</p>}{entry.params.accessUntil&&<p>Paid access through {new Date(entry.params.accessUntil*1000).toLocaleString()}</p>}</Card>}
+      {entry.params.kind === 'purchase'  && <Card>
         <StatRow label="Purchase" value={entry.params.title} />
         <StatRow label="Merchant" value={<span className="break-all font-mono text-xs">{entry.params.merchant}</span>} />
         <StatRow label="Price" value={fmt.amount(entry.params.amount, 8)} />
@@ -605,6 +615,8 @@ export function TxStatusScreen({ id }: { id: string }) {
 
 function activityTitle(entry: ActivityEntry, amount: (v: string) => string): string {
   switch (entry.params.kind) {
+    case 'generic': return `Website transaction · ${entry.params.call}`;
+    case 'billing': return entry.params.action==='authorize'?'Approved automatic renewal':entry.params.action==='cancel'?'Turned off automatic renewal':`Subscription renewal${entry.params.amount?' · '+amount(entry.params.amount):''}`;
     case 'purchase': return `Purchased ${entry.params.title}`;
     case 'like':
       return `Liked ${displayUrl(entry.params.url)} ×${entry.params.count}`;
@@ -663,16 +675,12 @@ export function Activity() {
     enabled: !!account && !!connection?.networkId,
     retry: false,
   });
-  const commentHistory = useQuery({
-    queryKey: ['restore-comment-history', account?.id, connection?.networkId, connection?.endpoint],
-    queryFn: () => client.request('tx.restoreComments', {}),
-    enabled: !!account && connection?.state === 'connected',
-    retry: false,
-  });
   const { rows: claims, error } = useClaimTransactions(account?.id, network?.genesisHash);
-  const [visibleClaims, setVisibleClaims] = useState(12);
-  const pending = activity?.filter(entry => ['pending', 'sending', 'inBlock'].includes(entry.status)) ?? [];
-  const history = activity?.filter(entry => !['pending', 'sending', 'inBlock'].includes(entry.status)) ?? [];
+  const scoped=activity?.filter(entry=>entry.accountId===account?.id&&entry.networkId===connection?.networkId);
+  const pending = scoped?.filter(entry => ['pending', 'sending', 'inBlock','unknown'].includes(entry.status)) ?? [];
+  const history = scoped?.filter(entry => !['pending', 'sending', 'inBlock','unknown'].includes(entry.status)) ?? [];
+  const claimHashes=new Set(claims?.map(row=>row.txHash));
+  const local:LocalHistoryRow[]=[...history.filter(entry=>!entry.txHash||!claimHashes.has(entry.txHash)).map(entry=>({id:entry.id,time:entry.createdAt,txHash:entry.txHash,receiptId:entry.id,origin:'origin' in entry.params?entry.params.origin:undefined,category:(entry.params.kind==='send'||entry.params.kind==='purchase'?'money-out':entry.params.kind==='billing'||entry.params.kind==='claim'?'permissions':entry.params.kind==='generic'?'all':'publishing') as LocalHistoryRow['category'],node:<ActivityList entries={[entry]}/>})),...(claims??[]).map(entry=>({id:entry.id,time:entry.createdAt,txHash:entry.txHash,category:'permissions' as const,pending:entry.status==='pending'||entry.status==='unknown',node:<ClaimTransaction entry={entry} link/>}))];
   return (
     <Screen title="Activity">
       {!activity && <Spinner />}
@@ -681,28 +689,8 @@ export function Activity() {
         {pending.length ? <ActivityList entries={pending} /> :
           activity && <p className="text-sm text-muted">No transactions pending.</p>}
       </section>
-      {commentHistory.isFetching && <p role="status" className="text-xs text-muted">Checking for earlier comment transactions…</p>}
-      {commentHistory.isError && <div className="flex flex-col gap-2">
-        <p role="alert" className="text-xs text-muted">{commentHistory.error.message}</p>
-        <Button variant="secondary" onClick={() => void commentHistory.refetch()}>Retry loading comment history</Button>
-      </div>}
-      {history.length > 0 && (
-        <section aria-labelledby="transaction-history">
-          <h2 id="transaction-history" className="text-sm font-semibold">Transaction history</h2>
-          <ActivityList entries={history} />
-        </section>
-      )}
-      <section aria-labelledby="claim-transactions" className="flex flex-col gap-2">
-        <h2 id="claim-transactions" className="text-sm font-semibold">Page claim &amp; reward transactions</h2>
-        {error && <p role="alert">{error.message}</p>}
-        {claims?.length === 0 && <p className="text-sm text-muted">No claim transactions for this wallet on this network.</p>}
-        {claims?.slice(0, visibleClaims).map(entry => <ClaimTransaction key={entry.id} entry={entry} link />)}
-        {claims && claims.length > visibleClaims && (
-          <Button variant="secondary" onClick={() => setVisibleClaims(count => count + 12)}>
-            Show older claim transactions
-          </Button>
-        )}
-      </section>
+      {error&&<p role="alert">{error.message}</p>}
+      {account&&<Suspense fallback={<Spinner/>}><History key={account.id+connection?.networkId+connection?.endpoint} scope={account.id+connection?.networkId+connection?.endpoint} local={local}/></Suspense>}
     </Screen>
   );
 }

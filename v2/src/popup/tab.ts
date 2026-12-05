@@ -20,9 +20,9 @@ export type ActiveTab = {
 export function useActiveTabUrl(): ActiveTab {
   const [state, setState] = useState<ActiveTab>({ url: null, raw: null, referrer: null, loading: true });
   useEffect(() => {
-    let live = true;
-    browser.tabs
-      .query({ active: true, currentWindow: true })
+    let live = true, epoch=0,windowId:number|undefined;
+    const read=()=>{const request=++epoch;return browser.tabs
+      .query({ active: true, ...(windowId===undefined?{currentWindow:true}:{windowId}) })
       .then(async ([tab]) => {
         const url = tab?.url ? normalizeUrl(tab.url) : null;
         const discovery = import.meta.env.WXT_DISCOVERY_URL;
@@ -32,16 +32,20 @@ export function useActiveTabUrl(): ActiveTab {
           // A navigation during the request must not attach an old article to a new tab URL.
           if (context && typeof context === 'object' && 'url' in context && context.url === tab.url && 'page' in context && typeof context.page === 'string') subject = context.page;
         }
-        if (live) setState({ id:tab?.id, raw: tab?.url ?? null, title: tab?.title, url, discussionPage: discussionPageForTab(tab?.url ?? null, discovery, subject), referrer: null, loading: false });
+        if (live&&request===epoch) setState({ id:tab?.id, raw: tab?.url ?? null, title: tab?.title, url, discussionPage: discussionPageForTab(tab?.url ?? null, discovery, subject), referrer: null, loading: false });
         if (!url || tab?.id === undefined) return;
         // Pages opened before the extension was installed have no content script; that just means no referrer.
         const raw = await browser.tabs.sendMessage(tab.id, { kind: REFERRER_REQUEST }).catch(() => null);
         const referrer = typeof raw === 'string' ? normalizeUrl(raw) : null;
-        if (live && referrer && referrer !== url) setState((s) => ({ ...s, referrer }));
+        if (live&&request===epoch && referrer && referrer !== url) setState((s) => ({ ...s, referrer }));
       })
-      .catch(() => live && setState({ url: null, raw: null, referrer: null, loading: false }));
+      .catch(() => live&&request===epoch && setState({ url: null, raw: null, referrer: null, loading: false }));};
+    const activated=(info:{windowId:number})=>{if(info.windowId===windowId||windowId===undefined)void read();};
+    const updated=(_id:number,change:{url?:string;status?:string},tab:{active?:boolean;windowId?:number})=>{if(tab.active&&(windowId===undefined||tab.windowId===windowId)&&(change.url||change.status==='complete'))void read();};
+    browser.tabs.onActivated.addListener(activated);browser.tabs.onUpdated.addListener(updated);
+    void browser.windows.getCurrent().then(w=>{windowId=w.id;return read();}).catch(()=>void read());
     return () => {
-      live = false;
+      live = false;browser.tabs.onActivated.removeListener(activated);browser.tabs.onUpdated.removeListener(updated);
     };
   }, []);
   return state;

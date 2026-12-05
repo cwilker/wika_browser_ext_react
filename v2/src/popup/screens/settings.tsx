@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { PASSWORD_MIN_LENGTH } from '@/shared/messages';
 import { CUSTOM_NETWORK_PREFIX, getNetwork, isValidEndpoint, NETWORKS } from '@/shared/networks';
@@ -14,6 +14,9 @@ import { PasswordStrength } from '@/ui/PasswordStrength';
 import { Screen } from '../layout';
 import { AutoLikeSettingsCard } from './auto-like';
 
+const SidebarSetting=lazy(()=>import('./keep-open'));
+const canKeepWalletOpen=()=>typeof browser.sidePanel?.setPanelBehavior==='function';
+
 const selectClass =
   'rounded-lg border border-line bg-surface px-2 py-1.5 text-sm focus:border-brand-text focus:outline-none focus:ring-1 focus:ring-brand-text';
 
@@ -26,7 +29,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function NavRow({ to, label, detail }: { to: '/settings/network' | '/settings/sites' | '/settings/password'; label: string; detail?: string }) {
+function NavRow({ to, label, detail }: { to: '/profile' | '/subscriptions' | '/settings/network' | '/settings/sites' | '/settings/password'; label: string; detail?: string }) {
   return (
     <Link
       to={to}
@@ -90,6 +93,7 @@ export function Settings() {
   const { prefs } = status;
   return (
     <Screen title="Settings">
+      <Card><NavRow to="/profile" label="Public profile" detail="Name & picture"/></Card>
       <Card className="divide-y divide-line py-1">
         <Row label="Theme">
           <select
@@ -121,6 +125,7 @@ export function Settings() {
           Wika stays unlocked while the browser is open. Use Lock wallet when someone else can access this browser.
         </p>}
         <NavRow to="/settings/network" label="Network" detail={connection?.networkName} />
+        <NavRow to="/subscriptions" label="Subscriptions" />
         <NavRow to="/settings/sites" label="Connected sites" />
         <NavRow to="/settings/password" label="Change password" />
       </Card>
@@ -134,6 +139,7 @@ export function Settings() {
         {update.error&&<Notice tone="danger">{update.error.message}</Notice>}
       </Card>
       <AutoLikeSettingsCard />
+      {canKeepWalletOpen()&&<Suspense fallback={null}><SidebarSetting/></Suspense>}
       <Button
         variant="secondary"
         busy={lock.isPending}
