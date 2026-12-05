@@ -93,7 +93,7 @@ export function Settings() {
   const { prefs } = status;
   return (
     <Screen title="Settings">
-      <Card><NavRow to="/profile" label="Public profile" detail="Name & picture"/></Card>
+      <Card><NavRow to="/profile" label="Public profile" detail="Name & picture"/><button type="button" className="w-full px-2 py-2.5 text-left text-sm hover:bg-bg" onClick={()=>void browser.tabs.create({url:'https://discover.wikapilot.com/?communities=1'})}>Communities ↗</button></Card>
       <Card className="divide-y divide-line py-1">
         <Row label="Theme">
           <select

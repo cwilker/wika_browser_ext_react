@@ -334,6 +334,22 @@ async function reviewPayload(origin: string, payload: SignerPayloadJSON, context
     await getPageEconomics(api! as unknown as Parameters<typeof getPageEconomics>[0], personal.terms.target, personal.blockHash), personal.economics);
   if(referral?.quote.economics) economics=paymentApproval(referral.envelope.payload.targetPage,await getPageEconomics(api! as unknown as Parameters<typeof getPageEconomics>[0],referral.envelope.payload.targetPage),referral.quote.economics);
   if (!call) throw new WalletError('INVALID', 'Unable to decode this transaction on the connected chain.');
+  if(call.section==='communities') {
+    if(!api||!genesisMatches||String(api.runtimeVersion.specVersion)!==String(BigInt(payload.specVersion)))throw new WalletError('INVALID','Refresh the community network before approving.');
+    const decoded=api.registry.createType('Call',payload.method);
+    call.args={...call.args,Privacy:'Community roles and review decisions are public on Wika. Article bodies stay on the content host.'};
+    if(decoded.method==='register')call.args={...call.args,'Reserved deposit':formatAmount(BigInt(api.consts.communities!.registrationDeposit!.toString()),chain.info.decimals,chain.info.symbol),'Role':'You become lead administrator. Resigning requires a replacement administrator.'};
+    if(['review','publish','revise','requestReview','withdraw'].includes(decoded.method)) {
+      const view=await api.at(await api.rpc.chain.getFinalizedHead());
+      const article=(await view.query.communities!.articles!(decoded.args[0]!.toString())).toJSON() as {digest:string;author:string;revision:number;round:number;state:number}|null;
+      if(!article||String(article.revision)!==decoded.args[1]!.toString())throw new WalletError('INVALID','The article revision changed. Refresh before approval.');
+      if(['review','publish','requestReview'].includes(decoded.method)&&String(article.round)!==decoded.args[2]!.toString())throw new WalletError('INVALID','The review round changed. Refresh before approval.');
+      call.args={...call.args,'Article fingerprint':article.digest,'Article author':article.author};
+    }
+    if(decoded.method==='review')call.args={...call.args,Effect:decoded.args[3]!.toString()==='true'?'Approve only this exact article revision and review round.':'Request changes and invalidate this review round.'};
+    if(decoded.method==='publish')call.args={...call.args,Audience:decoded.args[3]!.toString()==='0'?'Community members and configured paid readers':'Everyone'};
+    if(decoded.method==='resignAdmin')call.args={...call.args,Effect:'Transfer lead administrator control to the named existing administrator and resign.'};
+  }
   if(call.section==='follows') {
     if(!genesisMatches||!['follow','unfollow'].includes(call.method))throw new WalletError('INVALID','Unsupported follow operation.');
     const decoded=api!.registry.createType('Call',payload.method);

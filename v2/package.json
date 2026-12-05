@@ -1,7 +1,7 @@
 {
   "name": "wika-wallet",
   "description": "Self-custodial wallet for the Wika Network: like the page you are on, send WIKA, and claim your URLs.",
-  "version": "2.1.21",
+  "version": "2.1.22",
   "private": true,
   "type": "module",
   "scripts": {
